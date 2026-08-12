@@ -1249,6 +1249,21 @@ int main(int argc, char **argv) {
 
             /* Joy: subtle ongoing smile */
             if (g_joy_idx >= 0) auto_morph[g_joy_idx] = 0.15f;
+
+            /* Mouth shapes for TTS lip sync (matching Web V0.19) */
+            if (g_state.talking) {
+                float mt = frame * 0.15f;
+                float wave1 = (sinf(mt * 6.28f) + 1.0f) * 0.5f;
+                float wave2 = (sinf(mt * 5.50f + 1.2f) + 1.0f) * 0.5f;
+                float wave3 = (sinf(mt * 7.20f + 2.5f) + 1.0f) * 0.5f;
+                if (g_mouth_a_idx >= 0) auto_morph[g_mouth_a_idx] = wave1 * 0.7f;
+                if (g_mouth_i_idx >= 0) auto_morph[g_mouth_i_idx] = wave2 * 0.35f;
+                if (g_mouth_o_idx >= 0) auto_morph[g_mouth_o_idx] = wave3 * 0.25f;
+            } else {
+                if (g_mouth_a_idx >= 0) auto_morph[g_mouth_a_idx] = 0.0f;
+                if (g_mouth_i_idx >= 0) auto_morph[g_mouth_i_idx] = 0.0f;
+                if (g_mouth_o_idx >= 0) auto_morph[g_mouth_o_idx] = 0.0f;
+            }
         }
 
         float morph_w[MAX_MORPH_GROUPS]; int mc;
