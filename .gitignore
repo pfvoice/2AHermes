@@ -1,0 +1,15 @@
+*.o
+native_renderer
+*.vrm
+*.glb
+*.gltf
+venv/
+__pycache__/
+*.pyc
+*.ppm
+*.png
+models/
+models-candidates/
+dist/
+tts_cache/
+*.log

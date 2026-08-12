@@ -1,0 +1,15 @@
+[Unit]
+Description=VRM Native Renderer (Mali G610 GBM)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/opt/vrm-renderer/native_renderer /opt/vrm-demo/models-candidates/Victoria_Rubin.vrm
+WorkingDirectory=/opt/vrm-renderer
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
