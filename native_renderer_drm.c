@@ -108,23 +108,32 @@ static const char *g_vert_skin_src =
     "attribute vec2 a_texcoord;\n"
     "attribute vec4 a_joints;\n"
     "attribute vec4 a_weights;\n"
-    "attribute vec3 a_morph_pos;\n"
-    "attribute vec3 a_morph_norm;\n"
+    "attribute vec3 a_morph_pos0;\n"
+    "attribute vec3 a_morph_norm0;\n"
+    "attribute vec3 a_morph_pos1;\n"
+    "attribute vec3 a_morph_norm1;\n"
+    "attribute vec3 a_morph_pos2;\n"
+    "attribute vec3 a_morph_norm2;\n"
+    "attribute vec3 a_morph_pos3;\n"
+    "attribute vec3 a_morph_norm3;\n"
     "uniform mat4 u_mvp;\n"
     "uniform mat4 u_model;\n"
     "uniform mat4 u_joint_mats[256];\n"
-    "uniform float u_morph_weight;\n"
-    "uniform int u_has_morph;\n"
+    "uniform float u_morph_w[4];\n"
     "varying vec3 v_normal;\n"
     "varying vec2 v_texcoord;\n"
     "varying vec3 v_world_pos;\n"
     "void main() {\n"
     "  vec3 pos = a_position;\n"
     "  vec3 norm = a_normal;\n"
-    "  if (u_has_morph != 0) {\n"
-    "    pos += a_morph_pos * u_morph_weight;\n"
-    "    norm += a_morph_norm * u_morph_weight;\n"
-    "  }\n"
+    "  pos += a_morph_pos0 * u_morph_w[0];\n"
+    "  pos += a_morph_pos1 * u_morph_w[1];\n"
+    "  pos += a_morph_pos2 * u_morph_w[2];\n"
+    "  pos += a_morph_pos3 * u_morph_w[3];\n"
+    "  norm += a_morph_norm0 * u_morph_w[0];\n"
+    "  norm += a_morph_norm1 * u_morph_w[1];\n"
+    "  norm += a_morph_norm2 * u_morph_w[2];\n"
+    "  norm += a_morph_norm3 * u_morph_w[3];\n"
     "  int j0=int(a_joints.x),j1=int(a_joints.y),j2=int(a_joints.z),j3=int(a_joints.w);\n"
     "  mat4 sm  = u_joint_mats[j0]*a_weights.x;\n"
     "       sm += u_joint_mats[j1]*a_weights.y;\n"
@@ -143,22 +152,31 @@ static const char *g_vert_src =
     "attribute vec3 a_position;\n"
     "attribute vec3 a_normal;\n"
     "attribute vec2 a_texcoord;\n"
-    "attribute vec3 a_morph_pos;\n"
-    "attribute vec3 a_morph_norm;\n"
+    "attribute vec3 a_morph_pos0;\n"
+    "attribute vec3 a_morph_norm0;\n"
+    "attribute vec3 a_morph_pos1;\n"
+    "attribute vec3 a_morph_norm1;\n"
+    "attribute vec3 a_morph_pos2;\n"
+    "attribute vec3 a_morph_norm2;\n"
+    "attribute vec3 a_morph_pos3;\n"
+    "attribute vec3 a_morph_norm3;\n"
     "uniform mat4 u_mvp;\n"
     "uniform mat4 u_model;\n"
-    "uniform float u_morph_weight;\n"
-    "uniform int u_has_morph;\n"
+    "uniform float u_morph_w[4];\n"
     "varying vec3 v_normal;\n"
     "varying vec2 v_texcoord;\n"
     "varying vec3 v_world_pos;\n"
     "void main() {\n"
     "  vec3 pos = a_position;\n"
     "  vec3 norm = a_normal;\n"
-    "  if (u_has_morph != 0) {\n"
-    "    pos += a_morph_pos * u_morph_weight;\n"
-    "    norm += a_morph_norm * u_morph_weight;\n"
-    "  }\n"
+    "  pos += a_morph_pos0 * u_morph_w[0];\n"
+    "  pos += a_morph_pos1 * u_morph_w[1];\n"
+    "  pos += a_morph_pos2 * u_morph_w[2];\n"
+    "  pos += a_morph_pos3 * u_morph_w[3];\n"
+    "  norm += a_morph_norm0 * u_morph_w[0];\n"
+    "  norm += a_morph_norm1 * u_morph_w[1];\n"
+    "  norm += a_morph_norm2 * u_morph_w[2];\n"
+    "  norm += a_morph_norm3 * u_morph_w[3];\n"
     "  vec4 wp = u_model * vec4(pos, 1.0);\n"
     "  v_world_pos = wp.xyz;\n"
     "  v_normal = normalize(mat3(u_model) * norm);\n"
@@ -282,16 +300,18 @@ static GLuint create_program(const char *vs, const char *fs) {
 /* ================================================================
  * Mesh
  * ================================================================ */
+#define MAX_MORPH_PER_MESH 4
 typedef struct {
     int index_count;
     GLuint vbo_pos, vbo_norm, vbo_uv, vbo_idx;
-    GLuint vbo_morph_pos, vbo_morph_norm;
+    GLuint vbo_morph_pos[MAX_MORPH_PER_MESH];
+    GLuint vbo_morph_nrm[MAX_MORPH_PER_MESH];
     GLuint tex;
-    int has_tex, has_morph;
+    int has_tex, has_morph, morph_count;
     float base_color[4];
     float alpha_cutoff;
     int alpha_mode;
-    int morph_group;
+    int morph_group[MAX_MORPH_PER_MESH];
     int has_skin;
     GLuint vbo_joints, vbo_weights;
     float roughness, metallic;
@@ -727,29 +747,50 @@ static int load_model(const char *path) {
                 }
             }
 
-            /* Morph targets: for Face meshes use EYE_Close (idx 12), others use idx 0 */
+            /* Morph targets: Face meshes load 4 targets (blink + mouth A/I/O) */
             if (pr->targets_count > 0) {
                 const char* mname = cm->name ? cm->name : "";
-                int tgt_idx = (strstr(mname, "Face") && pr->targets_count > 12) ? 12 : 0;
-                cgltf_morph_target *mt = &pr->targets[tgt_idx];
-                for (size_t ai = 0; ai < mt->attributes_count; ai++) {
-                    cgltf_attribute *a = &mt->attributes[ai];
-                    cgltf_accessor *ac = a->data;
-                    int cnt = (int)ac->count;
-                    if (a->type == cgltf_attribute_type_position) {
+                int is_face = (strstr(mname, "Face") && pr->targets_count > 33);
+                int tgt_idx[4] = {12, 29, 30, 33};  /* EYE_Close, MTH_A, MTH_I, MTH_O */
+                int num_targets = is_face ? 4 : 1;
+
+                for (int ti = 0; ti < num_targets; ti++) {
+                    int tidx = is_face ? tgt_idx[ti] : 0;
+                    cgltf_morph_target *mt = &pr->targets[tidx];
+                    float *mpos = NULL, *mnrm = NULL;
+                    int cnt = 0;
+                    for (size_t ai = 0; ai < mt->attributes_count; ai++) {
+                        cgltf_attribute *a = &mt->attributes[ai];
+                        cgltf_accessor *ac = a->data;
+                        cnt = (int)ac->count;
+                        if (a->type == cgltf_attribute_type_position) {
+                            mpos = malloc(cnt*3*sizeof(float));
+                            for (int i = 0; i < cnt; i++) cgltf_accessor_read_float(ac, i, &mpos[i*3], 3);
+                        } else if (a->type == cgltf_attribute_type_normal) {
+                            mnrm = malloc(cnt*3*sizeof(float));
+                            for (int i = 0; i < cnt; i++) cgltf_accessor_read_float(ac, i, &mnrm[i*3], 3);
+                        }
+                    }
+                    if (mpos && cnt > 0) {
                         has_morph = 1;
-                        morph_pos = malloc(cnt*3*sizeof(float));
-                        for (int i = 0; i < cnt; i++) cgltf_accessor_read_float(ac, i, &morph_pos[i*3], 3);
-                    } else if (a->type == cgltf_attribute_type_normal) {
-                        morph_nrm = malloc(cnt*3*sizeof(float));
-                        for (int i = 0; i < cnt; i++) cgltf_accessor_read_float(ac, i, &morph_nrm[i*3], 3);
+                        m->morph_count++;
+                        glGenBuffers(1, &m->vbo_morph_pos[ti]); glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos[ti]);
+                        glBufferData(GL_ARRAY_BUFFER, cnt*3*sizeof(float), mpos, GL_STATIC_DRAW);
+                        if (mnrm) {
+                            glGenBuffers(1, &m->vbo_morph_nrm[ti]); glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_nrm[ti]);
+                            glBufferData(GL_ARRAY_BUFFER, cnt*3*sizeof(float), mnrm, GL_STATIC_DRAW);
+                        }
+                        free(mpos); free(mnrm);
                     }
                 }
-                /* Use single morph group for blink (group 0) */
-                m->morph_group = find_or_add_morph_group("blink");
-                if (g_blink_idx < 0) g_blink_idx = 0;
+                if (is_face) {
+                    if (g_blink_idx < 0) g_blink_idx = 0;
+                    if (g_mouth_a_idx < 0) g_mouth_a_idx = 1;
+                    if (g_mouth_i_idx < 0) g_mouth_i_idx = 2;
+                    if (g_mouth_o_idx < 0) g_mouth_o_idx = 3;
+                }
+                if (has_morph) m->has_morph = 1;
             }
-
             if (!pos || !ic) { free(pos);free(nrm);free(uv);free(idx);free(morph_pos);free(morph_nrm); continue; }
             if (!idx && vc>0) { ic=vc; idx=malloc(ic*sizeof(unsigned short)); for(int i=0;i<ic;i++)idx[i]=i; }
 
@@ -763,15 +804,6 @@ static int load_model(const char *path) {
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, ic*sizeof(unsigned short), idx, GL_STATIC_DRAW);
             m->index_count = ic;
 
-            if (has_morph && morph_pos) {
-                glGenBuffers(1, &m->vbo_morph_pos); glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos);
-                glBufferData(GL_ARRAY_BUFFER, vc*3*sizeof(float), morph_pos, GL_STATIC_DRAW);
-                if (morph_nrm) {
-                    glGenBuffers(1, &m->vbo_morph_norm); glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_norm);
-                    glBufferData(GL_ARRAY_BUFFER, vc*3*sizeof(float), morph_nrm, GL_STATIC_DRAW);
-                }
-                m->has_morph = 1;
-            }
 
             m->base_color[0]=0.8f;m->base_color[1]=0.8f;m->base_color[2]=0.8f;m->base_color[3]=1.0f;
             m->roughness = 0.5f;
@@ -799,8 +831,8 @@ static int load_model(const char *path) {
                 }
             }
 
-            printf("  Mesh[%d] %d verts %d idx tex=%d morph=%d grp=%d alpha=%d rough=%.2f metal=%.2f\n",
-                   g_mesh_count, vc, ic, m->has_tex, m->has_morph, m->morph_group, m->alpha_mode, m->roughness, m->metallic);
+            printf("  Mesh[%d] %d verts %d idx tex=%d morph=%d cnt=%d alpha=%d rough=%.2f metal=%.2f\n",
+                   g_mesh_count, vc, ic, m->has_tex, m->has_morph, m->morph_count, m->alpha_mode, m->roughness, m->metallic);
 
             free(pos); free(nrm); free(uv); free(idx);
             free(morph_pos); free(morph_nrm);
@@ -1032,8 +1064,7 @@ int main(int argc, char **argv) {
     glUseProgram(prog);
     GLint u_mvp=glGetUniformLocation(prog,"u_mvp");
     GLint u_model=glGetUniformLocation(prog,"u_model");
-    GLint u_morph_weight=glGetUniformLocation(prog,"u_morph_weight");
-    GLint u_has_morph=glGetUniformLocation(prog,"u_has_morph");
+    GLint u_morph_w=glGetUniformLocation(prog,"u_morph_w");
     GLint u_light_dir=glGetUniformLocation(prog,"u_light_dir");
     GLint u_light_color=glGetUniformLocation(prog,"u_light_color");
     GLint u_ambient=glGetUniformLocation(prog,"u_ambient");
@@ -1048,8 +1079,14 @@ int main(int argc, char **argv) {
     GLint a_pos=glGetAttribLocation(prog,"a_position");
     GLint a_norm=glGetAttribLocation(prog,"a_normal");
     GLint a_uv=glGetAttribLocation(prog,"a_texcoord");
-    GLint a_morph_pos=glGetAttribLocation(prog,"a_morph_pos");
-    GLint a_morph_norm=glGetAttribLocation(prog,"a_morph_norm");
+    GLint a_morph_p0=glGetAttribLocation(prog,"a_morph_pos0");
+    GLint a_morph_n0=glGetAttribLocation(prog,"a_morph_norm0");
+    GLint a_morph_p1=glGetAttribLocation(prog,"a_morph_pos1");
+    GLint a_morph_n1=glGetAttribLocation(prog,"a_morph_norm1");
+    GLint a_morph_p2=glGetAttribLocation(prog,"a_morph_pos2");
+    GLint a_morph_n2=glGetAttribLocation(prog,"a_morph_norm2");
+    GLint a_morph_p3=glGetAttribLocation(prog,"a_morph_pos3");
+    GLint a_morph_n3=glGetAttribLocation(prog,"a_morph_norm3");
     glUniform3f(u_light_dir, 0.5f, 1.0f, 0.8f);
     glUniform3f(u_light_color, 1.15f, 1.1f, 1.0f);
     glUniform3f(u_ambient, 0.25f, 0.22f, 0.28f);
@@ -1057,8 +1094,7 @@ int main(int argc, char **argv) {
     glUseProgram(skin_prog);
     GLint sk_u_mvp=glGetUniformLocation(skin_prog,"u_mvp");
     GLint sk_u_model=glGetUniformLocation(skin_prog,"u_model");
-    GLint skinmw=glGetUniformLocation(skin_prog,"u_morph_weight");
-    GLint skinhm=glGetUniformLocation(skin_prog,"u_has_morph");
+    GLint sk_u_morph_w=glGetUniformLocation(skin_prog,"u_morph_w");
     GLint skinjm=glGetUniformLocation(skin_prog,"u_joint_mats");
     GLint skinld=glGetUniformLocation(skin_prog,"u_light_dir");
     GLint skinlc=glGetUniformLocation(skin_prog,"u_light_color");
@@ -1076,10 +1112,16 @@ int main(int argc, char **argv) {
     GLint sk_a_uv=glGetAttribLocation(skin_prog,"a_texcoord");
     GLint sk_a_joints=glGetAttribLocation(skin_prog,"a_joints");
     GLint sk_a_weights=glGetAttribLocation(skin_prog,"a_weights");
-    GLint skinap=glGetAttribLocation(skin_prog,"a_morph_pos");
-    GLint skinan=glGetAttribLocation(skin_prog,"a_morph_norm");
+    GLint sk_a_mp0=glGetAttribLocation(skin_prog,"a_morph_pos0");
+    GLint sk_a_mn0=glGetAttribLocation(skin_prog,"a_morph_norm0");
+    GLint sk_a_mp1=glGetAttribLocation(skin_prog,"a_morph_pos1");
+    GLint sk_a_mn1=glGetAttribLocation(skin_prog,"a_morph_norm1");
+    GLint sk_a_mp2=glGetAttribLocation(skin_prog,"a_morph_pos2");
+    GLint sk_a_mn2=glGetAttribLocation(skin_prog,"a_morph_norm2");
+    GLint sk_a_mp3=glGetAttribLocation(skin_prog,"a_morph_pos3");
+    GLint sk_a_mn3=glGetAttribLocation(skin_prog,"a_morph_norm3");
     printf("Skin attribs: pos=%d norm=%d uv=%d joints=%d wts=%d mpos=%d mnorm=%d\n",
-           sk_a_pos, sk_a_norm, sk_a_uv, sk_a_joints, sk_a_weights, skinap, skinan);
+           sk_a_pos, sk_a_norm, sk_a_uv, sk_a_joints, sk_a_weights, sk_a_mp0, sk_a_mn0);
 
     glUseProgram(cam_prog);
     GLint cu_tex=glGetUniformLocation(cam_prog,"u_tex");
@@ -1245,8 +1287,7 @@ int main(int argc, char **argv) {
         /* Render model */
         for (int i = 0; i < g_mesh_count; i++) {
             Mesh *m = &g_mesh[i];
-            float mw = (m->has_morph && m->morph_group >= 0 && m->morph_group < mc)
-                       ? morph_w[m->morph_group] : 0.0f;
+            /* morph_w[] is global, applied uniformly to all meshes */
 
             int use_skin = m->has_skin;
 
@@ -1254,8 +1295,7 @@ int main(int argc, char **argv) {
                 glUseProgram(skin_prog);
                 glUniformMatrix4fv(sk_u_mvp, 1, GL_FALSE, (const float*)mvp);
                 glUniformMatrix4fv(sk_u_model, 1, GL_FALSE, (const float*)model);
-                glUniform1f(skinmw, mw);
-                glUniform1i(skinhm, m->has_morph && fabsf(mw) > 0.001f);
+                glUniform1fv(sk_u_morph_w, 4, morph_w);
                 glUniformMatrix4fv(skinjm, 256, GL_FALSE, g_joint_mats);
                 glUniform4fv(skinbc, 1, m->base_color);
                 glUniform1f(sk_rough, m->roughness);
@@ -1271,8 +1311,7 @@ int main(int argc, char **argv) {
                 glUseProgram(prog);
                 glUniformMatrix4fv(u_mvp, 1, GL_FALSE, (const float*)mvp);
                 glUniformMatrix4fv(u_model, 1, GL_FALSE, (const float*)model);
-                glUniform1f(u_morph_weight, mw);
-                glUniform1i(u_has_morph, m->has_morph && fabsf(mw) > 0.001f);
+                glUniform1fv(u_morph_w, 4, morph_w);
                 glUniform4fv(u_base_color, 1, m->base_color);
                 glUniform1f(u_roughness, m->roughness);
                 glUniform1f(u_metallic, m->metallic);
@@ -1305,15 +1344,26 @@ int main(int argc, char **argv) {
                 else glDisableVertexAttribArray(sk_a_joints);
                 if (m->vbo_weights) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_weights); glVertexAttribPointer(sk_a_weights, 4, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(sk_a_weights); }
                 else glDisableVertexAttribArray(sk_a_weights);
-                if (m->has_morph && m->vbo_morph_pos) {
-                    glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos);
-                    glVertexAttribPointer(skinap, 3, GL_FLOAT, GL_FALSE, 0, 0);
-                    glEnableVertexAttribArray(skinap);
-                    if (m->vbo_morph_norm) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_norm); glVertexAttribPointer(skinan, 3, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(skinan); }
-                    else glDisableVertexAttribArray(skinan);
+                if (m->has_morph) {
+                    for (int mi = 0; mi < MAX_MORPH_PER_MESH; mi++) {
+                        GLint ap = (mi==0)?sk_a_mp0:(mi==1)?sk_a_mp1:(mi==2)?sk_a_mp2:sk_a_mp3;
+                        GLint an = (mi==0)?sk_a_mn0:(mi==1)?sk_a_mn1:(mi==2)?sk_a_mn2:sk_a_mn3;
+                        if (m->vbo_morph_pos[mi]) {
+                            glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos[mi]);
+                            glVertexAttribPointer(ap, 3, GL_FLOAT, GL_FALSE, 0, 0);
+                            glEnableVertexAttribArray(ap);
+                        } else glDisableVertexAttribArray(ap);
+                        if (m->vbo_morph_nrm[mi]) {
+                            glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_nrm[mi]);
+                            glVertexAttribPointer(an, 3, GL_FLOAT, GL_FALSE, 0, 0);
+                            glEnableVertexAttribArray(an);
+                        } else glDisableVertexAttribArray(an);
+                    }
                 } else {
-                    glDisableVertexAttribArray(skinap);
-                    glDisableVertexAttribArray(skinan);
+                    glDisableVertexAttribArray(sk_a_mp0); glDisableVertexAttribArray(sk_a_mn0);
+                    glDisableVertexAttribArray(sk_a_mp1); glDisableVertexAttribArray(sk_a_mn1);
+                    glDisableVertexAttribArray(sk_a_mp2); glDisableVertexAttribArray(sk_a_mn2);
+                    glDisableVertexAttribArray(sk_a_mp3); glDisableVertexAttribArray(sk_a_mn3);
                 }
             } else {
                 glBindBuffer(GL_ARRAY_BUFFER, m->vbo_pos);
@@ -1323,15 +1373,26 @@ int main(int argc, char **argv) {
                 else glDisableVertexAttribArray(a_norm);
                 if (m->vbo_uv) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_uv); glVertexAttribPointer(a_uv, 2, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(a_uv); }
                 else glDisableVertexAttribArray(a_uv);
-                if (m->has_morph && m->vbo_morph_pos) {
-                    glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos);
-                    glVertexAttribPointer(a_morph_pos, 3, GL_FLOAT, GL_FALSE, 0, 0);
-                    glEnableVertexAttribArray(a_morph_pos);
-                    if (m->vbo_morph_norm) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_norm); glVertexAttribPointer(a_morph_norm, 3, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(a_morph_norm); }
-                    else glDisableVertexAttribArray(a_morph_norm);
+                if (m->has_morph) {
+                    for (int mi = 0; mi < MAX_MORPH_PER_MESH; mi++) {
+                        GLint ap = (mi==0)?a_morph_p0:(mi==1)?a_morph_p1:(mi==2)?a_morph_p2:a_morph_p3;
+                        GLint an = (mi==0)?a_morph_n0:(mi==1)?a_morph_n1:(mi==2)?a_morph_n2:a_morph_n3;
+                        if (m->vbo_morph_pos[mi]) {
+                            glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos[mi]);
+                            glVertexAttribPointer(ap, 3, GL_FLOAT, GL_FALSE, 0, 0);
+                            glEnableVertexAttribArray(ap);
+                        } else glDisableVertexAttribArray(ap);
+                        if (m->vbo_morph_nrm[mi]) {
+                            glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_nrm[mi]);
+                            glVertexAttribPointer(an, 3, GL_FLOAT, GL_FALSE, 0, 0);
+                            glEnableVertexAttribArray(an);
+                        } else glDisableVertexAttribArray(an);
+                    }
                 } else {
-                    glDisableVertexAttribArray(a_morph_pos);
-                    glDisableVertexAttribArray(a_morph_norm);
+                    glDisableVertexAttribArray(a_morph_p0); glDisableVertexAttribArray(a_morph_n0);
+                    glDisableVertexAttribArray(a_morph_p1); glDisableVertexAttribArray(a_morph_n1);
+                    glDisableVertexAttribArray(a_morph_p2); glDisableVertexAttribArray(a_morph_n2);
+                    glDisableVertexAttribArray(a_morph_p3); glDisableVertexAttribArray(a_morph_n3);
                 }
             }
 
