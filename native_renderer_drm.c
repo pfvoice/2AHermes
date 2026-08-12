@@ -97,6 +97,9 @@ static int g_blink_idx = -1;
 static int g_joy_idx = -1;
 static int g_sad_idx = -1;
 static int g_surprised_idx = -1;
+static int g_mouth_a_idx = -1;
+static int g_mouth_i_idx = -1;
+static int g_mouth_o_idx = -1;
 
 /* Shaders (unchanged) */
 static const char *g_vert_skin_src =
@@ -724,9 +727,11 @@ static int load_model(const char *path) {
                 }
             }
 
-            /* Morph targets */
+            /* Morph targets: for Face meshes use EYE_Close (idx 12), others use idx 0 */
             if (pr->targets_count > 0) {
-                cgltf_morph_target *mt = &pr->targets[0];
+                const char* mname = cm->name ? cm->name : "";
+                int tgt_idx = (strstr(mname, "Face") && pr->targets_count > 12) ? 12 : 0;
+                cgltf_morph_target *mt = &pr->targets[tgt_idx];
                 for (size_t ai = 0; ai < mt->attributes_count; ai++) {
                     cgltf_attribute *a = &mt->attributes[ai];
                     cgltf_accessor *ac = a->data;
@@ -740,9 +745,9 @@ static int load_model(const char *path) {
                         for (int i = 0; i < cnt; i++) cgltf_accessor_read_float(ac, i, &morph_nrm[i*3], 3);
                     }
                 }
-                char mname[64]; snprintf(mname, sizeof(mname), "%s",
-                    cm->name ? cm->name : "unnamed");
-                m->morph_group = find_or_add_morph_group(mname);
+                /* Use single morph group for blink (group 0) */
+                m->morph_group = find_or_add_morph_group("blink");
+                if (g_blink_idx < 0) g_blink_idx = 0;
             }
 
             if (!pos || !ic) { free(pos);free(nrm);free(uv);free(idx);free(morph_pos);free(morph_nrm); continue; }
@@ -842,14 +847,8 @@ static int load_model(const char *path) {
                 }
         }
         memcpy(g_joint_base, g_joint_mats, 256*16*sizeof(float));
-        for (int i = 0; i < g_morph_map_count; i++) {
-            const char *n = g_morph_map[i].name;
-            if (strstr(n, "Blink") || strstr(n, "blink") || strstr(n, "Eye") || strstr(n, "eye")) g_blink_idx = i;
-            if (strstr(n, "Joy") || strstr(n, "joy") || strstr(n, "Happy") || strstr(n, "happy") || strstr(n, "Fun") || strstr(n, "fun")) g_joy_idx = i;
-            if (strstr(n, "Sad") || strstr(n, "sad") || strstr(n, "Sorrow") || strstr(n, "sorrow")) g_sad_idx = i;
-            if (strstr(n, "Surprised") || strstr(n, "surprised") || strstr(n, "A") || strstr(n, "I")) g_surprised_idx = i;
-        }
-        printf("Morph detect: blink=%d joy=%d sad=%d surprised=%d\n", g_blink_idx, g_joy_idx, g_sad_idx, g_surprised_idx);
+        /* Morph indices set during mesh loading (blink=0 for face meshes) */
+        printf("Morph: blink=%d joy=%d sad=%d surprised=%d mouth_a=%d mouth_i=%d mouth_o=%d\n", g_blink_idx, g_joy_idx, g_sad_idx, g_surprised_idx, g_mouth_a_idx, g_mouth_i_idx, g_mouth_o_idx);
 
         for (int j = 0; j < g_joint_count; j++) {
             const char *nm = skin->joints[j]->name;
@@ -1134,16 +1133,42 @@ int main(int argc, char **argv) {
         float auto_morph[MAX_MORPH_GROUPS];
         memset(auto_morph, 0, sizeof(auto_morph));
         {
-            float bt = frame * 0.02f;
-            float blink_phase = fmodf(bt, 4.0f);
-            auto_morph[0] = 0.0f;
-            if (blink_phase > 3.75f) {
-                float t = (blink_phase - 3.75f) / 0.20f;
-                if (t < 0.5f) auto_morph[0] = t * 2.0f;
-                else if (t < 1.0f) auto_morph[0] = (1.0f - t) * 2.0f;
+            /* Blink: brief eye-close every 3-5 seconds (matching Web V0.19) */
+            static float blink_next = 3.0f;
+            static float blink_timer = 0.0f;
+            static int blink_state = 0; /* 0=open, 1=closing, 2=closed, 3=opening */
+            float dt = 1.0f / 20.0f;  /* ~20 FPS */
+
+            blink_timer += dt;
+            if (blink_state == 0 && blink_timer >= blink_next) {
+                blink_state = 1;  /* start closing */
+                blink_timer = 0.0f;
             }
-            float wave = (sinf(bt * 0.785f) + 1.0f) * 0.5f;
-            if (auto_morph[0] < 0.1f) auto_morph[0] = wave;
+
+            float blink_val = 0.0f;
+            if (blink_state == 1) {
+                /* Close over 0.08s */
+                blink_val = blink_timer / 0.08f;
+                if (blink_val >= 1.0f) { blink_val = 1.0f; blink_state = 2; blink_timer = 0.0f; }
+            } else if (blink_state == 2) {
+                /* Hold closed for 0.12s */
+                blink_val = 1.0f;
+                if (blink_timer >= 0.12f) { blink_state = 3; blink_timer = 0.0f; }
+            } else if (blink_state == 3) {
+                /* Open over 0.08s */
+                blink_val = 1.0f - blink_timer / 0.08f;
+                if (blink_val <= 0.0f) {
+                    blink_val = 0.0f;
+                    blink_state = 0;
+                    blink_timer = 0.0f;
+                    blink_next = 2.5f + ((float)(rand() % 200) / 100.0f); /* 2.5-4.5s */
+                }
+            }
+
+            if (g_blink_idx >= 0) auto_morph[g_blink_idx] = blink_val;
+
+            /* Joy: subtle ongoing smile */
+            if (g_joy_idx >= 0) auto_morph[g_joy_idx] = 0.15f;
         }
 
         float morph_w[MAX_MORPH_GROUPS]; int mc;
