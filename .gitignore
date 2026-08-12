@@ -1,15 +1,13 @@
+# Build artifacts
 *.o
 native_renderer
-*.vrm
-*.glb
-*.gltf
-venv/
+native_renderer_pbr
+
+# Python
 __pycache__/
 *.pyc
-*.ppm
-*.png
-models/
-models-candidates/
-dist/
-tts_cache/
-*.log
+venv/
+
+# IDE
+.vscode/
+.idea/
