@@ -91,6 +91,8 @@ static float g_joint_mats[256*16];
 static float g_joint_base[256*16];
 static int g_spine_joint = -1;
 static int g_head_joint = -1;
+static int g_larm_joint = -1;
+static int g_rarm_joint = -1;
 static int g_blink_idx = -1;
 static int g_joy_idx = -1;
 static int g_sad_idx = -1;
@@ -819,6 +821,16 @@ static int load_model(const char *path) {
                 for (int k = 0; k < 16; k++) g_inv_bind[j*16+k] = (k%5==0)?1.0f:0.0f;
             }
         }
+        /* Use default VRM A-pose — no arm rotation (matches Web V0.19) */
+        /* Detect UpperArm joints for future animation use */
+        for (int j = 0; j < g_joint_count; j++) {
+            cgltf_node *node = &data->nodes[g_joint_nodes[j]];
+            const char *nm = node->name ? node->name : "";
+            if (strstr(nm, "UpperArm")) {
+                if (strstr(nm, "_L_")) g_larm_joint = j;
+                if (strstr(nm, "_R_")) g_rarm_joint = j;
+            }
+        }
         for (int j = 0; j < g_joint_count; j++) {
             float world[16];
             compute_node_world(data, g_joint_nodes[j], world);
@@ -844,6 +856,8 @@ static int load_model(const char *path) {
             if (!nm) continue;
             if (g_spine_joint < 0 && (strstr(nm, "Spine") || strstr(nm, "spine") || strstr(nm, "Chest"))) g_spine_joint = j;
             if (g_head_joint < 0 && (strstr(nm, "Head") || strstr(nm, "head") || strstr(nm, "Neck") || strstr(nm, "neck"))) g_head_joint = j;
+            if (g_larm_joint < 0 && strstr(nm, "UpperArm") && strstr(nm, "_L_")) g_larm_joint = j;
+            if (g_rarm_joint < 0 && strstr(nm, "UpperArm") && strstr(nm, "_R_")) g_rarm_joint = j;
         }
         printf("Skin: %d joints loaded (static T-pose cached)\n", g_joint_count);
         for (int j = 0; j < g_joint_count; j++) {
@@ -856,7 +870,7 @@ static int load_model(const char *path) {
                 strstr(nm, "Hips") || strstr(nm, "hips"))
                 printf("  J%02d: %s\n", j, nm);
         }
-        printf("  ... (%d total, spine=%d head=%d)\n", g_joint_count, g_spine_joint, g_head_joint);
+        printf("  ... (%d total, spine=%d head=%d Larm=%d Rarm=%d)\n", g_joint_count, g_spine_joint, g_head_joint, g_larm_joint, g_rarm_joint);
     }
     return 0;
 }
@@ -1323,6 +1337,7 @@ int main(int argc, char **argv) {
         }
 
         /* === Phase 2: blit FBO to screen with rotation === */
+
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, g_sw, g_sh);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
