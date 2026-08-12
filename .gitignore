@@ -11,3 +11,6 @@ venv/
 # IDE
 .vscode/
 .idea/
+native_renderer_drm
+*.o
+TTSCache/

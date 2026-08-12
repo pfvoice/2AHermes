@@ -55,6 +55,9 @@ typedef struct {
     char expression[64];
     char emotion[64];
     int talking;
+    int listening;
+    int thinking;
+    char reply_text[512];
     float eye_blink;
     pthread_mutex_t lock;
 } SharedState;
@@ -297,6 +300,8 @@ static GLuint create_program(const char *vs, const char *fs) {
     GLuint p=glCreateProgram(); glAttachShader(p,v); glAttachShader(p,f); glLinkProgram(p); return p;
 }
 
+#include "lvgl_ui.h"
+
 /* ================================================================
  * Mesh
  * ================================================================ */
@@ -507,6 +512,12 @@ static void *http_thread(void *arg) {
         }
         if (strstr(body, "\"talking\":true")) g_state.talking = 1;
         else if (strstr(body, "\"talking\":false")) g_state.talking = 0;
+        /* Parse listening */
+        { char *lp = strstr(body, "\"listening\""); if (lp) { char *c = strchr(lp, ':'); if (c) g_state.listening = (strstr(c, "true") != NULL); } }
+        /* Parse thinking */
+        { char *tp = strstr(body, "\"thinking\""); if (tp) { char *c = strchr(tp, ':'); if (c) g_state.thinking = (strstr(c, "true") != NULL); } }
+        /* Parse reply_text */
+        { char *rp = strstr(body, "\"reply_text\""); if (rp) { char *q1 = strchr(rp, '"'); if (q1) { char *q2 = strchr(q1+1, '"'); if (q2) { char *q3 = strchr(q2+1, '"'); if (q3) { char *q4 = strchr(q3+1, '"'); if (q4 && q4 > q3) { int len = q4-q3-1; if(len>511)len=511; memcpy(g_state.reply_text, q3+1, len); g_state.reply_text[len]=0; }}}}}}
         pthread_mutex_unlock(&g_state.lock);
 
         sleep(1);
@@ -1169,8 +1180,9 @@ int main(int argc, char **argv) {
     GLint su_time=glGetUniformLocation(star_prog,"u_time");
     GLint sa_pos=glGetAttribLocation(star_prog,"a_pos");
 
-    /* Rotate-blit shader (reuse cam shader) */
+    /* Rotate-blit shader */
     g_rot_prog = create_program(g_cam_vert, g_cam_frag);
+    lvgl_ui_init();
     glUseProgram(g_rot_prog);
     g_rot_tex_loc = glGetUniformLocation(g_rot_prog, "u_tex");
     g_rot_pos_loc = glGetAttribLocation(g_rot_prog, "a_pos");
@@ -1517,6 +1529,9 @@ int main(int argc, char **argv) {
             glDisable(GL_BLEND);
             glEnable(GL_DEPTH_TEST);
         }
+
+        /* === Phase 1.5: LVGL UI === */
+        lvgl_ui_draw(g_state.listening, g_state.thinking, g_state.talking, g_state.reply_text, g_rw, g_rh);
 
         /* === Phase 2: blit FBO to screen with rotation === */
 
