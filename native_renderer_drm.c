@@ -1279,15 +1279,17 @@ int main(int argc, char **argv) {
             /* Joy: subtle ongoing smile */
             if (g_joy_idx >= 0) auto_morph[g_joy_idx] = 0.15f;
 
-            /* Mouth shapes for TTS lip sync (matching Web V0.19) */
+            /* Mouth shapes: cyclic open/close during speech (~200ms cycle) */
             if (g_state.talking) {
-                float mt = frame * 0.15f;
-                float wave1 = (sinf(mt * 6.28f) + 1.0f) * 0.5f;
-                float wave2 = (sinf(mt * 5.50f + 1.2f) + 1.0f) * 0.5f;
-                float wave3 = (sinf(mt * 7.20f + 2.5f) + 1.0f) * 0.5f;
-                if (g_mouth_a_idx >= 0) auto_morph[g_mouth_a_idx] = wave1 * 0.7f;
-                if (g_mouth_i_idx >= 0) auto_morph[g_mouth_i_idx] = wave2 * 0.35f;
-                if (g_mouth_o_idx >= 0) auto_morph[g_mouth_o_idx] = wave3 * 0.25f;
+                /* ~5 Hz jaw cycle: sin^2 for natural open-short/closed-long rhythm */
+                float mt = frame * 0.12f;
+                float raw = sinf(mt * 6.2832f);
+                float jaw = raw * raw; /* 0→1→0, stays near 0 longer (lips closed most of the time) */
+                float spread = jaw * 0.6f;      /* mouth_i: slight spread when jaw opens */
+                float round  = jaw * jaw * 0.5f; /* mouth_o: rounded shape, peaks only at max open */
+                if (g_mouth_a_idx >= 0) auto_morph[g_mouth_a_idx] = jaw;
+                if (g_mouth_i_idx >= 0) auto_morph[g_mouth_i_idx] = spread;
+                if (g_mouth_o_idx >= 0) auto_morph[g_mouth_o_idx] = round;
             } else {
                 if (g_mouth_a_idx >= 0) auto_morph[g_mouth_a_idx] = 0.0f;
                 if (g_mouth_i_idx >= 0) auto_morph[g_mouth_i_idx] = 0.0f;
