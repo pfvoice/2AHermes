@@ -76,6 +76,12 @@ static uint32_t g_fb[2] = {0, 0};   /* double-buffered framebuffers */
 static struct gbm_bo *g_prev_bo = NULL;
 static int g_buf_idx = 0;
 
+/* FBO portrait rotation */
+static GLuint g_fbo = 0, g_fbo_tex = 0, g_fbo_depth = 0;
+static GLuint g_rot_vbo = 0, g_rot_ibo = 0;
+static GLuint g_rot_prog = 0;
+static GLint g_rot_tex_loc = -1, g_rot_pos_loc = -1, g_rot_uv_loc = -1;
+
 /* Skeleton / skinning data */
 static cgltf_data *g_data = NULL;
 static int g_joint_count = 0;
@@ -860,6 +866,45 @@ static int load_model(const char *path) {
  * ================================================================ */
 static GLuint g_star_vbo = 0, g_star_ibo = 0;
 
+static void init_portrait_fbo() {
+    glGenTextures(1, &g_fbo_tex);
+    glBindTexture(GL_TEXTURE_2D, g_fbo_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_rw, g_rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glGenRenderbuffers(1, &g_fbo_depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_fbo_depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, g_rw, g_rh);
+
+    glGenFramebuffers(1, &g_fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fbo_tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_fbo_depth);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        printf("FBO portrait %dx%d OK\n", g_rw, g_rh);
+    else
+        fprintf(stderr, "FBO incomplete!\n");
+}
+
+static void init_rotate_quad() {
+    /* Fullscreen quad with UVs rotated 90° CCW:
+     * Portrait FBO (g_rw x g_rh) -> Landscape screen (g_sw x g_sh)
+     * Screen BL(-1,-1) -> FBO U=1 V=0, Screen BR(1,-1) -> U=1 V=1,
+     * Screen TR(1, 1)  -> FBO U=0 V=1, Screen TL(-1,1)  -> U=0 V=0 */
+    float verts[] = {
+        -1,-1, 1,0,  1,-1, 1,1,  1,1, 0,1,  -1,1, 0,0,
+    };
+    unsigned short idxs[] = {0,1,2, 0,2,3};
+    glGenBuffers(1, &g_rot_vbo); glBindBuffer(GL_ARRAY_BUFFER, g_rot_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glGenBuffers(1, &g_rot_ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_rot_ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idxs), idxs, GL_STATIC_DRAW);
+}
+
 static void init_star_quad() {
     float verts[] = { -1,-1, 1,-1, 1,1, -1,1 };
     unsigned short idxs[] = {0,1,2, 0,2,3};
@@ -1032,6 +1077,15 @@ int main(int argc, char **argv) {
     GLint su_time=glGetUniformLocation(star_prog,"u_time");
     GLint sa_pos=glGetAttribLocation(star_prog,"a_pos");
 
+    /* Rotate-blit shader (reuse cam shader) */
+    g_rot_prog = create_program(g_cam_vert, g_cam_frag);
+    glUseProgram(g_rot_prog);
+    g_rot_tex_loc = glGetUniformLocation(g_rot_prog, "u_tex");
+    g_rot_pos_loc = glGetAttribLocation(g_rot_prog, "a_pos");
+    g_rot_uv_loc   = glGetAttribLocation(g_rot_prog, "a_uv");
+
+    init_portrait_fbo();
+    init_rotate_quad();
     init_camera_quad();
     init_star_quad();
 
@@ -1057,7 +1111,10 @@ int main(int argc, char **argv) {
         mat4x4 proj, view, model, mvp;
         mat4x4_perspective(proj, 0.785f, (float)g_rw/g_rh, 0.1f, 100.0f);
         mat4x4_look_at(view, cam_pos, cam_tgt, (vec3){0,1,0});
-        mat4x4_identity(model);
+        /* Rotate model 180° around Y to face the camera */
+        mat4x4_rotate_Y(model, (mat4x4){
+            1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1
+        }, 3.14159265f);
         mat4x4_mul(mvp, proj, view); mat4x4_mul(mvp, mvp, model);
 
         float auto_morph[MAX_MORPH_GROUPS];
@@ -1087,7 +1144,9 @@ int main(int argc, char **argv) {
             memcpy(morph_w, auto_morph, sizeof(auto_morph));
         }
 
-        glViewport(0, 0, g_sw, g_sh);
+        /* === Phase 1: render to portrait FBO === */
+        glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        glViewport(0, 0, g_rw, g_rh);
         glClearColor(0.04f, 0.03f, 0.08f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -1263,6 +1322,25 @@ int main(int argc, char **argv) {
             glEnable(GL_DEPTH_TEST);
         }
 
+        /* === Phase 2: blit FBO to screen with rotation === */
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, g_sw, g_sh);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(g_rot_prog);
+        glDisable(GL_DEPTH_TEST);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_fbo_tex);
+        glUniform1i(g_rot_tex_loc, 0);
+        glBindBuffer(GL_ARRAY_BUFFER, g_rot_vbo);
+        glVertexAttribPointer(g_rot_pos_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), 0);
+        glEnableVertexAttribArray(g_rot_pos_loc);
+        glVertexAttribPointer(g_rot_uv_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), (void*)(2*sizeof(float)));
+        glEnableVertexAttribArray(g_rot_uv_loc);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_rot_ibo);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, 0);
+        glEnable(GL_DEPTH_TEST);
+
         glFinish();
 
         /* === DRM display: swap and page flip === */
@@ -1283,8 +1361,13 @@ int main(int argc, char **argv) {
 
         if (frame > 0 && frame % 100 == 0) {
             unsigned char px[4];
+            unsigned char fpx[4];
+            glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+            glReadPixels(g_rw/2, g_rh/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, fpx);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glReadPixels(g_sw/2, g_sh/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-            printf("F%d %ldus PXL R=%d G=%d B=%d\n", frame, el, px[0], px[1], px[2]);
+            printf("F%d %ldus FBO R=%dG=%dB=%d  SCR R=%dG=%dB=%d\n",
+                   frame, el, fpx[0], fpx[1], fpx[2], px[0], px[1], px[2]);
         }
         if (el < FRAME_US) usleep(FRAME_US - el);
     }
