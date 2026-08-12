@@ -139,7 +139,7 @@ static const char *g_vert_src =
     "}\n";
 
 static const char *g_frag_src =
-    "precision mediump float;\n"
+    "precision highp float;\n"
     "varying vec3 v_normal;\n"
     "varying vec2 v_texcoord;\n"
     "varying vec3 v_world_pos;\n"
@@ -152,26 +152,44 @@ static const char *g_frag_src =
     "uniform float u_alpha_cutoff;\n"
     "uniform int u_alpha_mode;\n"
     "uniform float u_roughness;\n"
+    "uniform float u_metallic;\n"
     "uniform vec3 u_emissive;\n"
     "void main() {\n"
     "  vec3 N = normalize(v_normal);\n"
     "  vec3 L = normalize(u_light_dir);\n"
+    "  vec3 V = normalize(-v_world_pos);\n"
+    "  vec3 H = normalize(L + V);\n"
     "  float NdotL = max(dot(N, L), 0.0);\n"
+    "  float NdotV = max(dot(N, V), 0.001);\n"
+    "  float NdotH = max(dot(N, H), 0.0);\n"
+    "  float VdotH = max(dot(V, H), 0.0);\n"
     "  vec4 base = u_has_tex != 0 ? texture2D(u_tex, v_texcoord) : vec4(1.0);\n"
     "  base *= u_base_color;\n"
     "  if (u_alpha_mode == 1 && base.a < u_alpha_cutoff) discard;\n"
-    "  vec3 V = normalize(-v_world_pos);\n"
-    "  vec3 H = normalize(L + V);\n"
-    "  float roughness = max(u_roughness, 0.1);\n"
-    "  float shininess = 1.0 / (roughness * roughness);\n"
-    "  float spec = pow(max(dot(N, H), 0.0), shininess);\n"
-    "  float diff = NdotL * 0.7 + 0.3;\n"
-    "  vec3 color = base.rgb * (u_ambient + u_light_color * diff);\n"
-    "  color += u_light_color * spec * roughness * 0.5;\n"
-    "  float rim = 1.0 - abs(dot(N, V));\n"
-    "  rim = pow(rim, 3.0) * 0.2;\n"
-    "  color += u_light_color * rim;\n"
+    "  float roughness = max(u_roughness, 0.04);\n"
+    "  float alpha = roughness * roughness;\n"
+    "  float a2 = alpha * alpha;\n"
+    "  float d = (NdotH * a2 - NdotH) * NdotH + 1.0;\n"
+    "  float D = a2 / (3.14159265 * d * d);\n"
+    "  float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;\n"
+    "  float GL = NdotL / (NdotL * (1.0 - k) + k);\n"
+    "  float GV = NdotV / (NdotV * (1.0 - k) + k);\n"
+    "  float G = GL * GV;\n"
+    "  vec3 F0 = mix(vec3(0.04), base.rgb, u_metallic);\n"
+    "  vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);\n"
+    "  vec3 spec = (D * G * F) / max(4.0 * NdotL * NdotV, 0.001);\n"
+    "  vec3 kD = (1.0 - F) * (1.0 - u_metallic);\n"
+    "  vec3 diff = kD * base.rgb / 3.14159265;\n"
+    "  float hemi = N.y * 0.5 + 0.5;\n"
+    "  vec3 ambient = mix(u_ambient * 0.5, u_ambient * 1.5, hemi);\n"
+    "  vec3 color = ambient * base.rgb;\n"
+    "  color += (diff + spec) * u_light_color * NdotL;\n"
+    "  float rim = 1.0 - NdotV;\n"
+    "  rim = pow(rim, 3.0) * 0.15;\n"
+    "  color += u_light_color * rim * (1.0 - u_metallic);\n"
     "  color += u_emissive;\n"
+    "  color = color / (color + vec3(1.0));\n"
+    "  color = pow(color, vec3(1.0/2.2));\n"
     "  gl_FragColor = vec4(color, base.a);\n"
     "}\n";
 
@@ -837,6 +855,7 @@ int main(int argc, char **argv) {
     GLint u_alpha_cutoff=glGetUniformLocation(prog,"u_alpha_cutoff");
     GLint u_alpha_mode=glGetUniformLocation(prog,"u_alpha_mode");
     GLint u_roughness=glGetUniformLocation(prog,"u_roughness");
+    GLint u_metallic=glGetUniformLocation(prog,"u_metallic");
     GLint u_emissive=glGetUniformLocation(prog,"u_emissive");
     GLint a_pos=glGetAttribLocation(prog,"a_position");
     GLint a_norm=glGetAttribLocation(prog,"a_normal");
@@ -863,6 +882,7 @@ int main(int argc, char **argv) {
     GLint skinac=glGetUniformLocation(skin_prog,"u_alpha_cutoff");
     GLint skinam=glGetUniformLocation(skin_prog,"u_alpha_mode");
     GLint sk_rough=glGetUniformLocation(skin_prog,"u_roughness");
+    GLint sk_metallic=glGetUniformLocation(skin_prog,"u_metallic");
     GLint sk_emissive=glGetUniformLocation(skin_prog,"u_emissive");
     GLint sk_a_pos=glGetAttribLocation(skin_prog,"a_position");
     GLint sk_a_norm=glGetAttribLocation(skin_prog,"a_normal");
@@ -1038,6 +1058,7 @@ printf("Skin attribs: pos=%d norm=%d uv=%d joints=%d wts=%d mpos=%d mnorm=%d\n",
                 glUniformMatrix4fv(skinjm, 256, GL_FALSE, g_joint_mats);
                 glUniform4fv(skinbc, 1, m->base_color);
                 glUniform1f(sk_rough, m->roughness);
+                glUniform1f(sk_metallic, m->metallic);
                 glUniform3fv(sk_emissive, 1, m->emissive);
                 glUniform1i(sk_u_has_tex, m->has_tex);
                 glUniform1f(skinac, m->alpha_cutoff);
@@ -1051,6 +1072,7 @@ glUniform3f(skinld, 0.5f, 1.0f, 0.8f);                glUniform3f(skinlc, 1.15f,
                 glUniform1i(u_has_morph, m->has_morph && fabsf(mw) > 0.001f);
                 glUniform4fv(u_base_color, 1, m->base_color);
                 glUniform1f(u_roughness, m->roughness);
+                glUniform1f(u_metallic, m->metallic);
                 glUniform3fv(u_emissive, 1, m->emissive);
                 glUniform1i(u_has_tex, m->has_tex);
                 glUniform1f(u_alpha_cutoff, m->alpha_cutoff);
