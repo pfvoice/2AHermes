@@ -950,6 +950,43 @@ static void init_rotate_quad() {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idxs), idxs, GL_STATIC_DRAW);
 }
 
+static GLuint g_gnd_vbo = 0, g_gnd_ibo = 0;
+static int g_gnd_idx_count = 0;
+
+static void init_ground() {
+    /* Circle ground: radius 1.6, 32 segments, flat on XZ plane */
+    const int segs = 32;
+    const float r = 1.6f;
+    const int vc = segs + 1;  /* center + ring */
+    float *verts = malloc(vc * 3 * sizeof(float));
+    unsigned short *idxs = malloc(segs * 3 * sizeof(unsigned short));
+
+    /* Center vertex at (0, 0, 0) */
+    verts[0] = 0; verts[1] = 0; verts[2] = 0;
+
+    /* Ring vertices */
+    for (int i = 0; i < segs; i++) {
+        float a = (float)i / segs * 6.2831853f;
+        verts[(i+1)*3+0] = cosf(a) * r;
+        verts[(i+1)*3+1] = 0;
+        verts[(i+1)*3+2] = sinf(a) * r;
+    }
+
+    /* Triangle fan: center + two consecutive ring vertices */
+    for (int i = 0; i < segs; i++) {
+        idxs[i*3+0] = 0;
+        idxs[i*3+1] = (unsigned short)(i + 1);
+        idxs[i*3+2] = (unsigned short)((i + 1) % segs + 1);
+    }
+    g_gnd_idx_count = segs * 3;
+
+    glGenBuffers(1, &g_gnd_vbo); glBindBuffer(GL_ARRAY_BUFFER, g_gnd_vbo);
+    glBufferData(GL_ARRAY_BUFFER, vc * 3 * sizeof(float), verts, GL_STATIC_DRAW);
+    glGenBuffers(1, &g_gnd_ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_gnd_ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, segs * 3 * sizeof(unsigned short), idxs, GL_STATIC_DRAW);
+    free(verts); free(idxs);
+}
+
 static void init_star_quad() {
     float verts[] = { -1,-1, 1,-1, 1,1, -1,1 };
     unsigned short idxs[] = {0,1,2, 0,2,3};
@@ -1143,6 +1180,7 @@ int main(int argc, char **argv) {
     init_rotate_quad();
     init_camera_quad();
     init_star_quad();
+    init_ground();
 
     pthread_create(&g_cam_thread, NULL, camera_thread, NULL);
     pthread_t http_tid;
@@ -1282,6 +1320,49 @@ int main(int argc, char **argv) {
                 g_joint_mats[off+9]  = c*m7 - s*m8;
                 g_joint_mats[off+10] = s*m7 + c*m8;
             }
+        }
+
+        /* Render ground */
+        {
+            glUseProgram(prog);
+            float gnd_model[16], gnd_mvp[16];
+            /* Same 180 Y rotation as model, but at y=0 (ground level) */
+            mat4x4_rotate_Y(gnd_model, (mat4x4){1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}, 3.14159265f);
+            gnd_model[13] = 0.0f;  /* ground at y=0 */
+            mat4x4_mul(gnd_mvp, proj, view);
+            mat4x4_mul(gnd_mvp, gnd_mvp, gnd_model);
+            
+            /* Instead of using the full PBR shader, use a simpler approach:
+               render with the static shader but override material via uniforms */
+            glUniformMatrix4fv(u_mvp, 1, GL_FALSE, gnd_mvp);
+            glUniformMatrix4fv(u_model, 1, GL_FALSE, gnd_model);
+            float zero_w[4] = {0,0,0,0};
+            glUniform1fv(u_morph_w, 4, zero_w);
+            float gnd_color[4] = {0.11f, 0.14f, 0.20f, 1.0f};  /* 0x1c2333 */
+            glUniform4fv(u_base_color, 1, gnd_color);
+            glUniform1f(u_roughness, 0.9f);
+            glUniform1f(u_metallic, 0.1f);
+            float zero_e[3] = {0,0,0};
+            glUniform3fv(u_emissive, 1, zero_e);
+            glUniform1i(u_has_tex, 0);
+            glUniform1f(u_alpha_cutoff, 0.0f);
+            glUniform1i(u_alpha_mode, 0);
+            glUniform3f(u_light_dir, 0.5f, 1.0f, 0.8f);
+            glUniform3f(u_light_color, 1.15f, 1.1f, 1.0f);
+            glUniform3f(u_ambient, 0.15f, 0.12f, 0.18f);
+
+            glBindBuffer(GL_ARRAY_BUFFER, g_gnd_vbo);
+            glVertexAttribPointer(a_pos, 3, GL_FLOAT, GL_FALSE, 0, 0);
+            glEnableVertexAttribArray(a_pos);
+            glDisableVertexAttribArray(a_norm);
+            glDisableVertexAttribArray(a_uv);
+            glDisableVertexAttribArray(a_morph_p0); glDisableVertexAttribArray(a_morph_n0);
+            glDisableVertexAttribArray(a_morph_p1); glDisableVertexAttribArray(a_morph_n1);
+            glDisableVertexAttribArray(a_morph_p2); glDisableVertexAttribArray(a_morph_n2);
+            glDisableVertexAttribArray(a_morph_p3); glDisableVertexAttribArray(a_morph_n3);
+
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_gnd_ibo);
+            glDrawElements(GL_TRIANGLES, g_gnd_idx_count, GL_UNSIGNED_SHORT, 0);
         }
 
         /* Render model */
