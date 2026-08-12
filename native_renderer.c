@@ -79,6 +79,7 @@ static const char *g_vert_skin_src =
     "attribute vec2 a_texcoord;\n"
     "attribute vec4 a_joints;\n"
     "attribute vec4 a_weights;\n"
+    "attribute vec4 a_tangent;\n"
     "attribute vec3 a_morph_pos;\n"
     "attribute vec3 a_morph_norm;\n"
     "uniform mat4 u_mvp;\n"
@@ -89,6 +90,8 @@ static const char *g_vert_skin_src =
     "varying vec3 v_normal;\n"
     "varying vec2 v_texcoord;\n"
     "varying vec3 v_world_pos;\n"
+    "varying vec3 v_tangent;\n"
+    "varying float v_bitangent_sign;\n"
     "void main() {\n"
     "  vec3 pos = a_position;\n"
     "  vec3 norm = a_normal;\n"
@@ -103,9 +106,12 @@ static const char *g_vert_skin_src =
     "       sm += u_joint_mats[j3]*a_weights.w;\n"
     "  pos = (sm * vec4(pos, 1.0)).xyz;\n"
     "  norm = mat3(sm) * norm;\n"
+    "  vec3 tng = mat3(sm) * a_tangent.xyz;\n"
     "  vec4 wp = u_model * vec4(pos, 1.0);\n"
     "  v_world_pos = wp.xyz;\n"
     "  v_normal = normalize(mat3(u_model) * norm);\n"
+    "  v_tangent = normalize(mat3(u_model) * tng);\n"
+    "  v_bitangent_sign = a_tangent.w;\n"
     "  v_texcoord = a_texcoord;\n"
     "  gl_Position = u_mvp * vec4(pos, 1.0);\n"
     "}\n";
@@ -115,6 +121,7 @@ static const char *g_vert_src =
     "attribute vec3 a_position;\n"
     "attribute vec3 a_normal;\n"
     "attribute vec2 a_texcoord;\n"
+    "attribute vec4 a_tangent;\n"
     "attribute vec3 a_morph_pos;\n"
     "attribute vec3 a_morph_norm;\n"
     "uniform mat4 u_mvp;\n"
@@ -124,6 +131,8 @@ static const char *g_vert_src =
     "varying vec3 v_normal;\n"
     "varying vec2 v_texcoord;\n"
     "varying vec3 v_world_pos;\n"
+    "varying vec3 v_tangent;\n"
+    "varying float v_bitangent_sign;\n"
     "void main() {\n"
     "  vec3 pos = a_position;\n"
     "  vec3 norm = a_normal;\n"
@@ -134,6 +143,8 @@ static const char *g_vert_src =
     "  vec4 wp = u_model * vec4(pos, 1.0);\n"
     "  v_world_pos = wp.xyz;\n"
     "  v_normal = normalize(mat3(u_model) * norm);\n"
+    "  v_tangent = normalize(mat3(u_model) * a_tangent.xyz);\n"
+    "  v_bitangent_sign = a_tangent.w;\n"
     "  v_texcoord = a_texcoord;\n"
     "  gl_Position = u_mvp * vec4(pos, 1.0);\n"
     "}\n";
@@ -143,19 +154,33 @@ static const char *g_frag_src =
     "varying vec3 v_normal;\n"
     "varying vec2 v_texcoord;\n"
     "varying vec3 v_world_pos;\n"
+    "varying vec3 v_tangent;\n"
+    "varying float v_bitangent_sign;\n"
     "uniform vec3 u_light_dir;\n"
     "uniform vec3 u_light_color;\n"
     "uniform vec3 u_ambient;\n"
     "uniform vec4 u_base_color;\n"
     "uniform sampler2D u_tex;\n"
+    "uniform sampler2D u_normal_tex;\n"
     "uniform int u_has_tex;\n"
+    "uniform int u_has_normal_map;\n"
+    "uniform float u_normal_scale;\n"
     "uniform float u_alpha_cutoff;\n"
     "uniform int u_alpha_mode;\n"
     "uniform float u_roughness;\n"
     "uniform float u_metallic;\n"
     "uniform vec3 u_emissive;\n"
     "void main() {\n"
-    "  vec3 N = normalize(v_normal);\n"
+    "  vec3 T = normalize(v_tangent);\n"
+    "  vec3 N_raw = normalize(v_normal);\n"
+    "  T = normalize(T - N_raw * dot(T, N_raw));\n"
+    "  vec3 B = cross(N_raw, T) * v_bitangent_sign;\n"
+    "  vec3 N = N_raw;\n"
+    "  if (u_has_normal_map != 0) {\n"
+    "    vec3 tn = texture2D(u_normal_tex, v_texcoord).xyz * 2.0 - 1.0;\n"
+    "    tn.xy *= u_normal_scale;\n"
+    "    N = normalize(T * tn.x + B * tn.y + N_raw * tn.z);\n"
+    "  }\n"
     "  vec3 L = normalize(u_light_dir);\n"
     "  vec3 V = normalize(-v_world_pos);\n"
     "  vec3 H = normalize(L + V);\n"
@@ -266,6 +291,9 @@ typedef struct {
     int morph_group;
     int has_skin;
     GLuint vbo_joints, vbo_weights;
+    GLuint vbo_tangent;
+    GLuint normal_tex;
+    int has_normal_map;
     float roughness, metallic;
     float emissive[3];
 } Mesh;
@@ -307,6 +335,68 @@ static GLuint load_texture(const unsigned char *data, size_t size) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     stbi_image_free(img);
     return tex;
+}
+
+/* ================================================================
+ * Tangent computation (MikkTSpace-like)
+ * ================================================================ */
+static void compute_tangents(float *pos, float *nrm, float *uv,
+                              unsigned short *idx, int vc, int ic,
+                              float *tangents_out) {
+    /* Accumulate per-vertex tangents */
+    float *tan1 = calloc(vc * 3, sizeof(float));
+    float *tan2 = calloc(vc * 3, sizeof(float));
+
+    for (int i = 0; i < ic; i += 3) {
+        int i0 = idx[i], i1 = idx[i+1], i2 = idx[i+2];
+        float *p0 = &pos[i0*3], *p1 = &pos[i1*3], *p2 = &pos[i2*3];
+        float *uv0 = &uv[i0*2], *uv1 = &uv[i1*2], *uv2 = &uv[i2*2];
+
+        float x1 = p1[0]-p0[0], y1 = p1[1]-p0[1], z1 = p1[2]-p0[2];
+        float x2 = p2[0]-p0[0], y2 = p2[1]-p0[1], z2 = p2[2]-p0[2];
+        float s1 = uv1[0]-uv0[0], t1 = uv1[1]-uv0[1];
+        float s2 = uv2[0]-uv0[0], t2 = uv2[1]-uv0[1];
+
+        float r = 1.0f / (s1*t2 - s2*t1 + 0.0001f);
+        float tx = (t2*x1 - t1*x2) * r;
+        float ty = (t2*y1 - t1*y2) * r;
+        float tz = (t2*z1 - t1*z2) * r;
+        float bx = (s1*x2 - s2*x1) * r;
+        float by = (s1*y2 - s2*y1) * r;
+        float bz = (s1*z2 - s2*z1) * r;
+
+        for (int j = 0; j < 3; j++) {
+            int vi = (j==0)?i0:(j==1)?i1:i2;
+            tan1[vi*3+0] += tx; tan1[vi*3+1] += ty; tan1[vi*3+2] += tz;
+            tan2[vi*3+0] += bx; tan2[vi*3+1] += by; tan2[vi*3+2] += bz;
+        }
+    }
+
+    /* Orthogonalize and normalize per vertex */
+    for (int i = 0; i < vc; i++) {
+        float *n = &nrm[i*3];
+        float *t = &tan1[i*3];
+        float *b = &tan2[i*3];
+
+        /* Gram-Schmidt: t = normalize(t - n * dot(n, t)) */
+        float ndt = n[0]*t[0] + n[1]*t[1] + n[2]*t[2];
+        t[0] -= n[0]*ndt; t[1] -= n[1]*ndt; t[2] -= n[2]*ndt;
+        float tl = sqrtf(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]) + 0.0001f;
+        t[0] /= tl; t[1] /= tl; t[2] /= tl;
+
+        /* Determine handedness */
+        float cx = n[1]*t[2] - n[2]*t[1];
+        float cy = n[2]*t[0] - n[0]*t[2];
+        float cz = n[0]*t[1] - n[1]*t[0];
+        float hand = (cx*b[0] + cy*b[1] + cz*b[2] < 0.0f) ? -1.0f : 1.0f;
+
+        tangents_out[i*4+0] = t[0];
+        tangents_out[i*4+1] = t[1];
+        tangents_out[i*4+2] = t[2];
+        tangents_out[i*4+3] = hand;
+    }
+
+    free(tan1); free(tan2);
 }
 
 /* ================================================================
@@ -634,6 +724,13 @@ static int load_model(const char *path) {
                 glBufferData(GL_ARRAY_BUFFER, vc*3*sizeof(float), nrm, GL_STATIC_DRAW); }
             if (uv)  { glGenBuffers(1, &m->vbo_uv); glBindBuffer(GL_ARRAY_BUFFER, m->vbo_uv);
                 glBufferData(GL_ARRAY_BUFFER, vc*2*sizeof(float), uv, GL_STATIC_DRAW); }
+            if (nrm && uv) {
+                float *tangents = malloc(vc * 4 * sizeof(float));
+                compute_tangents(pos, nrm, uv, idx, vc, ic, tangents);
+                glGenBuffers(1, &m->vbo_tangent); glBindBuffer(GL_ARRAY_BUFFER, m->vbo_tangent);
+                glBufferData(GL_ARRAY_BUFFER, vc*4*sizeof(float), tangents, GL_STATIC_DRAW);
+                free(tangents);
+            }
             glGenBuffers(1, &m->vbo_idx); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m->vbo_idx);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, ic*sizeof(unsigned short), idx, GL_STATIC_DRAW);
             m->index_count = ic;
@@ -673,10 +770,18 @@ static int load_model(const char *path) {
                     m->tex = load_texture((const unsigned char*)bv->buffer->data+bv->offset, bv->size);
                     if (m->tex) m->has_tex = 1;
                 }
+                /* Load normal map */
+                if (mat->normal_texture.texture && mat->normal_texture.texture->image &&
+                    mat->normal_texture.texture->image->buffer_view) {
+                    cgltf_buffer_view *nbv = mat->normal_texture.texture->image->buffer_view;
+                    m->normal_tex = load_texture(
+                        (const unsigned char*)nbv->buffer->data+nbv->offset, nbv->size);
+                    if (m->normal_tex) m->has_normal_map = 1;
+                }
             }
 
-            printf("  Mesh[%d] %d verts %d idx tex=%d morph=%d grp=%d alpha=%d rough=%.2f metal=%.2f\n",
-                   g_mesh_count, vc, ic, m->has_tex, m->has_morph, m->morph_group, m->alpha_mode, m->roughness, m->metallic);
+            printf("  Mesh[%d] %d verts %d idx tex=%d norm=%d morph=%d grp=%d alpha=%d rough=%.2f metal=%.2f\n",
+                   g_mesh_count, vc, ic, m->has_tex, m->has_normal_map, m->has_morph, m->morph_group, m->alpha_mode, m->roughness, m->metallic);
 
             free(pos); free(nrm); free(uv); free(idx);
             free(morph_pos); free(morph_nrm);
@@ -823,7 +928,7 @@ int main(int argc, char **argv) {
     EGLDisplay ed = getPlat(EGL_PLATFORM_GBM_KHR, gbm_dev, NULL);
     if (ed == EGL_NO_DISPLAY) { fprintf(stderr, "EGL GBM failed\n"); return 1; }
     eglInitialize(ed, NULL, NULL);
-    EGLint ca[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_DEPTH_SIZE,24,EGL_NONE};
+    EGLint ca[] = {EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_DEPTH_SIZE,24,EGL_SAMPLE_BUFFERS,1,EGL_SAMPLES,4,EGL_NONE};
     EGLConfig cfg; EGLint nc; eglChooseConfig(ed, ca, &cfg, 1, &nc);
     EGLint ctxa[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     EGLContext ctx = eglCreateContext(ed, cfg, EGL_NO_CONTEXT, ctxa);
@@ -857,9 +962,13 @@ int main(int argc, char **argv) {
     GLint u_roughness=glGetUniformLocation(prog,"u_roughness");
     GLint u_metallic=glGetUniformLocation(prog,"u_metallic");
     GLint u_emissive=glGetUniformLocation(prog,"u_emissive");
+    GLint u_normal_tex=glGetUniformLocation(prog,"u_normal_tex");
+    GLint u_has_normal_map=glGetUniformLocation(prog,"u_has_normal_map");
+    GLint u_normal_scale=glGetUniformLocation(prog,"u_normal_scale");
     GLint a_pos=glGetAttribLocation(prog,"a_position");
     GLint a_norm=glGetAttribLocation(prog,"a_normal");
     GLint a_uv=glGetAttribLocation(prog,"a_texcoord");
+    GLint a_tangent=glGetAttribLocation(prog,"a_tangent");
     GLint a_morph_pos=glGetAttribLocation(prog,"a_morph_pos");
     GLint a_morph_norm=glGetAttribLocation(prog,"a_morph_norm");
     glUniform3f(u_light_dir, 0.5f, 1.0f, 0.8f);
@@ -884,11 +993,15 @@ int main(int argc, char **argv) {
     GLint sk_rough=glGetUniformLocation(skin_prog,"u_roughness");
     GLint sk_metallic=glGetUniformLocation(skin_prog,"u_metallic");
     GLint sk_emissive=glGetUniformLocation(skin_prog,"u_emissive");
+    GLint sk_normal_tex=glGetUniformLocation(skin_prog,"u_normal_tex");
+    GLint sk_has_normal_map=glGetUniformLocation(skin_prog,"u_has_normal_map");
+    GLint sk_normal_scale=glGetUniformLocation(skin_prog,"u_normal_scale");
     GLint sk_a_pos=glGetAttribLocation(skin_prog,"a_position");
     GLint sk_a_norm=glGetAttribLocation(skin_prog,"a_normal");
     GLint sk_a_uv=glGetAttribLocation(skin_prog,"a_texcoord");
     GLint sk_a_joints=glGetAttribLocation(skin_prog,"a_joints");
     GLint sk_a_weights=glGetAttribLocation(skin_prog,"a_weights");
+    GLint sk_a_tangent=glGetAttribLocation(skin_prog,"a_tangent");
     GLint skinap=glGetAttribLocation(skin_prog,"a_morph_pos");
     GLint skinan=glGetAttribLocation(skin_prog,"a_morph_norm");
 printf("Skin attribs: pos=%d norm=%d uv=%d joints=%d wts=%d mpos=%d mnorm=%d\n", sk_a_pos, sk_a_norm, sk_a_uv, sk_a_joints, sk_a_weights, skinap, skinan);
@@ -1060,6 +1173,8 @@ printf("Skin attribs: pos=%d norm=%d uv=%d joints=%d wts=%d mpos=%d mnorm=%d\n",
                 glUniform1f(sk_rough, m->roughness);
                 glUniform1f(sk_metallic, m->metallic);
                 glUniform3fv(sk_emissive, 1, m->emissive);
+                glUniform1i(sk_has_normal_map, m->has_normal_map);
+                glUniform1f(sk_normal_scale, 1.0f);
                 glUniform1i(sk_u_has_tex, m->has_tex);
                 glUniform1f(skinac, m->alpha_cutoff);
                 glUniform1i(skinam, m->alpha_mode);
@@ -1074,6 +1189,8 @@ glUniform3f(skinld, 0.5f, 1.0f, 0.8f);                glUniform3f(skinlc, 1.15f,
                 glUniform1f(u_roughness, m->roughness);
                 glUniform1f(u_metallic, m->metallic);
                 glUniform3fv(u_emissive, 1, m->emissive);
+                glUniform1i(u_has_normal_map, m->has_normal_map);
+                glUniform1f(u_normal_scale, 1.0f);
                 glUniform1i(u_has_tex, m->has_tex);
                 glUniform1f(u_alpha_cutoff, m->alpha_cutoff);
                 glUniform1i(u_alpha_mode, m->alpha_mode);
@@ -1089,6 +1206,11 @@ glUniform3f(skinld, 0.5f, 1.0f, 0.8f);                glUniform3f(skinlc, 1.15f,
             }
 
             if (m->has_tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, m->tex); glUniform1i(use_skin ? sk_u_tex : u_tex, 0); }
+            if (m->has_normal_map) {
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, m->normal_tex);
+                glUniform1i(use_skin ? sk_normal_tex : u_normal_tex, 1);
+            }
 
             if (use_skin) {
                 glBindBuffer(GL_ARRAY_BUFFER, m->vbo_pos);
@@ -1102,6 +1224,8 @@ glUniform3f(skinld, 0.5f, 1.0f, 0.8f);                glUniform3f(skinlc, 1.15f,
                 else glDisableVertexAttribArray(sk_a_joints);
                 if (m->vbo_weights) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_weights); glVertexAttribPointer(sk_a_weights, 4, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(sk_a_weights); }
                 else glDisableVertexAttribArray(sk_a_weights);
+                if (m->vbo_tangent) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_tangent); glVertexAttribPointer(sk_a_tangent, 4, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(sk_a_tangent); }
+                else glDisableVertexAttribArray(sk_a_tangent);
                 if (m->has_morph && m->vbo_morph_pos) {
                     glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos);
                     glVertexAttribPointer(skinap, 3, GL_FLOAT, GL_FALSE, 0, 0);
@@ -1120,6 +1244,8 @@ glUniform3f(skinld, 0.5f, 1.0f, 0.8f);                glUniform3f(skinlc, 1.15f,
                 else glDisableVertexAttribArray(a_norm);
                 if (m->vbo_uv) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_uv); glVertexAttribPointer(a_uv, 2, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(a_uv); }
                 else glDisableVertexAttribArray(a_uv);
+                if (m->vbo_tangent) { glBindBuffer(GL_ARRAY_BUFFER, m->vbo_tangent); glVertexAttribPointer(a_tangent, 4, GL_FLOAT, GL_FALSE, 0, 0); glEnableVertexAttribArray(a_tangent); }
+                else glDisableVertexAttribArray(a_tangent);
                 if (m->has_morph && m->vbo_morph_pos) {
                     glBindBuffer(GL_ARRAY_BUFFER, m->vbo_morph_pos);
                     glVertexAttribPointer(a_morph_pos, 3, GL_FLOAT, GL_FALSE, 0, 0);
