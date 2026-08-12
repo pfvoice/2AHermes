@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hermes VRM 数字人 Demo</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: radial-gradient(ellipse at 50% 32%, #2a2350 0%, #1a1440 45%, #0b0920 80%, #070615 100%); font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+  #app { width: 100%; height: 100%; position: relative; }
+  canvas { display: block; position: relative; z-index: 1; }
+
+  /* ---------- CSS 星空层（在 canvas 之下，WebGL 透明露出） ---------- */
+  .stars {
+    position: absolute; inset: 0; z-index: 0; pointer-events: none;
+    /* 远层小星（静态） */
+    background-image:
+      radial-gradient(1px 1px at 12% 18%, rgba(255,255,255,.4), transparent),
+      radial-gradient(1px 1px at 25% 42%, rgba(255,255,255,.3), transparent),
+      radial-gradient(1.5px 1.5px at 38% 12%, rgba(255,255,255,.35), transparent),
+      radial-gradient(1px 1px at 52% 28%, rgba(255,255,255,.3), transparent),
+      radial-gradient(1.5px 1.5px at 66% 8%, rgba(255,255,255,.4), transparent),
+      radial-gradient(1px 1px at 78% 35%, rgba(255,255,255,.25), transparent),
+      radial-gradient(1.5px 1.5px at 90% 15%, rgba(255,255,255,.35), transparent),
+      radial-gradient(1px 1px at 8% 55%, rgba(255,255,255,.25), transparent),
+      radial-gradient(1px 1px at 32% 62%, rgba(255,255,255,.2), transparent),
+      radial-gradient(1.5px 1.5px at 58% 50%, rgba(255,255,255,.25), transparent),
+      radial-gradient(1px 1px at 72% 68%, rgba(255,255,255,.3), transparent),
+      radial-gradient(1px 1px at 94% 35%, rgba(255,255,255,.3), transparent);
+  }
+  /* 星云：两团大光斑营造深邃感 */
+  .stars::before {
+    content: ''; position: absolute; inset: 0;
+    background:
+      radial-gradient(ellipse 320px 200px at 22% 16%, rgba(120, 90, 220, .16), transparent 70%),
+      radial-gradient(ellipse 280px 180px at 78% 26%, rgba(60, 130, 220, .14), transparent 70%),
+      radial-gradient(ellipse 200px 140px at 55% 42%, rgba(150, 80, 200, .08), transparent 70%);
+  }
+  .stars::after {
+    content: ''; position: absolute; inset: 0;
+    background: radial-gradient(ellipse at 50% 100%, rgba(90, 110, 220, .12), transparent 60%);
+  }
+  /* 近层星（JS 生成）：大小/亮度/闪烁节奏各不相同 */
+  .star {
+    position: absolute; border-radius: 50%; background: #fff;
+    animation: twinkle 3s ease-in-out infinite;
+    will-change: opacity, transform;
+  }
+  @keyframes twinkle {
+    0%, 100% { opacity: .2; transform: scale(.8); }
+    50% { opacity: 1; transform: scale(1.15); }
+  }
+
+  /* ---------- 顶部 HUD 徽章 ---------- */
+  .hud {
+    position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 14px;
+    background: rgba(13,17,23,.55);
+    padding: 12px 26px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.1);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 4px 24px rgba(0,0,0,.3);
+    font-size: 18px; color: #c9d1d9;
+    -webkit-font-smoothing: antialiased;
+    z-index: 10;
+  }
+  .hud .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #3fb950; box-shadow: 0 0 10px #3fb950;
+    animation: pulse 2s infinite;
+  }
+  .hud .title { color: #e6edf3; font-weight: 600; letter-spacing: .5px; }
+  .hud .title .star { background: linear-gradient(135deg, #5b8cff, #d66bff); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+  .hud #fps {
+    color: #a5adb8; font-variant-numeric: tabular-nums;
+    background: rgba(255,255,255,.08); padding: 4px 14px; border-radius: 999px;
+    font-size: 16px;
+  }
+  .hud #model-badge, .hud #voice-badge {
+    color: #e6edf3; font-size: 16px;
+    background: rgba(255,255,255,.08); padding: 4px 14px; border-radius: 999px;
+    cursor: pointer; transition: all .2s;
+  }
+  .hud #model-badge:hover, .hud #voice-badge:hover { background: rgba(255,255,255,.14); }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+
+  /* ---------- 顶部提示 ---------- */
+  .tip {
+    position: absolute; top: 86px; left: 50%; transform: translateX(-50%);
+    color: rgba(139,148,158,.7); font-size: 16px; letter-spacing: 1px;
+    -webkit-font-smoothing: antialiased;
+    z-index: 10;
+  }
+
+  /* ---------- 底部对话栏（玻璃拟态） ---------- */
+  .bar {
+    position: absolute; bottom: 36px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: stretch; gap: 14px;
+    width: min(1300px, 94vw);
+    padding: 18px;
+    border-radius: 26px;
+    background: rgba(13,17,23,.6);
+    border: 1px solid rgba(255,255,255,.1);
+    backdrop-filter: blur(16px);
+    box-shadow: 0 8px 40px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06);
+    z-index: 10;
+  }
+  input, textarea {
+    flex: 1; min-width: 0;
+    background: rgba(255,255,255,.05);
+    border: 1px solid rgba(255,255,255,.12);
+    color: #e6edf3; padding: 26px 28px; border-radius: 24px;
+    font-size: 22px; outline: none; transition: all .25s;
+    -webkit-font-smoothing: antialiased;
+  }
+  textarea {
+    height: 300px; resize: none; line-height: 1.5;
+    font-family: inherit; vertical-align: top;
+  }
+  input:focus, textarea:focus {
+    border-color: rgba(111,140,255,.6);
+    box-shadow: 0 0 0 3px rgba(111,140,255,.15);
+    background: rgba(255,255,255,.08);
+  }
+  input::placeholder, textarea::placeholder { color: #6e7681; }
+
+  button {
+    border: none; color: #fff; cursor: pointer; white-space: nowrap;
+    padding: 20px 44px; border-radius: 24px; font-size: 22px;
+    transition: all .2s; font-weight: 500; font-family: inherit;
+    -webkit-font-smoothing: antialiased;
+  }
+  #action.voice {
+    background: linear-gradient(135deg, #ff6b6b, #ee5a24);
+    box-shadow: 0 4px 16px rgba(238,90,36,.35);
+  }
+  #action.speak {
+    background: linear-gradient(135deg, #5b8cff, #7b5cff);
+    box-shadow: 0 4px 16px rgba(91,140,255,.35);
+  }
+  #action.recording { animation: recPulse 1.2s infinite; }
+  @keyframes recPulse {
+    0%,100% { box-shadow: 0 0 0 0 rgba(238,90,36,.5); }
+    50% { box-shadow: 0 0 0 12px rgba(238,90,36,0); }
+  }
+  button:hover { transform: translateY(-1px); filter: brightness(1.1); }
+  button:active { transform: scale(.96); }
+  button:disabled { opacity: .5; cursor: not-allowed; transform: none; filter: none; }
+
+  /* ---------- 状态指示 ---------- */
+  .status {
+    position: absolute; bottom: 400px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px;
+    color: #9aa4b0; font-size: 17px;
+    background: rgba(13,17,23,.4); padding: 10px 22px; border-radius: 999px;
+    backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.06);
+    -webkit-font-smoothing: antialiased;
+    z-index: 10; transition: opacity .3s;
+  }
+  .status .dots { display: inline-flex; gap: 4px; }
+  .status .dots span {
+    width: 6px; height: 6px; border-radius: 50%; background: #9aa4b0;
+    animation: dotBounce 1.2s infinite;
+  }
+  .status .dots span:nth-child(2) { animation-delay: .15s; }
+  .status .dots span:nth-child(3) { animation-delay: .3s; }
+  @keyframes dotBounce {
+    0%,60%,100% { transform: translateY(0); opacity: .5 }
+    30% { transform: translateY(-4px); opacity: 1 }
+  }
+
+  /* ---------- 摄像头画中画 ---------- */
+  .camera-pip {
+    position: absolute; top: 20px; right: 20px;
+    width: 240px;
+    background: rgba(13,17,23,.65);
+    border: 1px solid rgba(255,255,255,.1);
+    border-radius: 16px;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 4px 24px rgba(0,0,0,.4);
+    z-index: 20; overflow: hidden;
+    transition: all .3s;
+    -webkit-font-smoothing: antialiased;
+  }
+  .camera-pip.collapsed .camera-body { display: none; }
+  .camera-pip.collapsed { width: auto; }
+  .camera-header {
+    padding: 10px 16px; font-size: 15px; color: #c9d1d9;
+    cursor: pointer; display: flex; align-items: center; gap: 8px;
+    user-select: none; transition: background .2s;
+  }
+  .camera-header:hover { background: rgba(255,255,255,.06); }
+  .camera-header .cam-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #ff6b6b; box-shadow: 0 0 8px #ff6b6b;
+    animation: pulse 2s infinite;
+    display: none;
+  }
+  .camera-header.live .cam-dot { display: inline-block; }
+  .camera-body {
+    position: relative; width: 240px; height: 180px;
+    background: #0d1117;
+    border-top: 1px solid rgba(255,255,255,.06);
+  }
+  .camera-body img {
+    width: 100%; height: 100%; object-fit: cover;
+    filter: brightness(1.2) contrast(1.1);
+  }
+  .camera-overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: #6e7681; font-size: 13px;
+    background: rgba(13,17,23,.5);
+    pointer-events: none; transition: opacity .3s;
+  }
+  .camera-pip.live .camera-overlay { opacity: 0; }
+</style>
+  <script type="module" crossorigin src="/assets/index-BJph0zqd.js"></script>
+</head>
+<body>
+<div id="app">
+  <div class="stars"></div>
+  <div class="hud">
+    <span class="dot"></span>
+    <span class="title"><span class="star">✦</span> Hermes Agent</span>
+    <span id="model-badge">👗 Victoria</span>
+    <span id="voice-badge">🎤 小晓</span>
+    <span id="fps"></span>
+  </div>
+  <div class="tip">拖拽旋转 · 滚轮缩放 · 触摸屏幕即可对话（免提唤醒已启用）</div>
+  <div class="bar">
+    <textarea id="text" readonly placeholder="点击 🎤 对话 开始语音识别，识别结果会显示在这里"></textarea>
+    <button id="action" class="voice">🎤 对话</button>
+  </div>
+  <div class="status" id="status"><span id="status-text">待机中</span><span class="dots"><span></span><span></span><span></span></span></div>
+
+  <!-- 摄像头画中画 -->
+  <div class="camera-pip" id="camera-pip">
+    <div class="camera-header" id="camera-toggle">📷 摄像头</div>
+    <div class="camera-body">
+      <img id="camera-feed" src="" alt="摄像头" />
+      <div class="camera-overlay" id="camera-overlay">点击 📷 开启</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

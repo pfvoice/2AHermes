@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""VRM demo 静态服务 + TTS(说) + STT(听)"""
+import os
+os.environ.setdefault("HF_HUB_OFFLINE", "1")  # 必须在 import faster_whisper 之前
+import http.server
+import socketserver
+import subprocess
+import urllib.parse
+import urllib.request
+import json
+import tempfile
+import hashlib
+import sys
+
+PORT = 8090
+DIST = '/opt/vrm-demo/dist'
+TTS_CACHE = '/opt/vrm-demo/tts_cache'
+os.makedirs(TTS_CACHE, exist_ok=True)
+
+VOICE = 'zh-CN-XiaoxiaoNeural'
+EDGE_TTS = '/opt/vrm-demo/venv/bin/edge-tts'
+
+# --- DeepSeek 大脑（直调 API，不经过 Hermes/隧道） ---
+DEEPSEEK_KEY = os.environ.get('DEEPSEEK_API_KEY', '')
+if not DEEPSEEK_KEY:
+    try:
+        with open('/root/.hermes/.env') as f:
+            for _l in f:
+                if _l.startswith('DEEPSEEK_API_KEY='):
+                    DEEPSEEK_KEY = _l.strip().split('=', 1)[1]
+                    break
+    except Exception:
+        pass
+DEEPSEEK_URL = 'https://api.deepseek.com/v1/chat/completions'
+BRAIN_SYSTEM = ("你是'Hermes AI 数字人'，一个运行在智能设备上的友好虚拟助手。"
+                "用户刚刚对你说了一句话。请用简短、自然、口语化的中文回复（1-2句，不超过50字）。"
+                "直接输出回复内容本身，不要任何前缀、引号或解释。")
+
+
+def ask_brain(text):
+    """直调 DeepSeek API（reasoning_effort=none 提速到 ~1.5s）"""
+    if not DEEPSEEK_KEY:
+        return '大脑未配置 API Key'
+    payload = {
+        'model': 'deepseek-v4-flash',
+        'messages': [
+            {'role': 'system', 'content': BRAIN_SYSTEM},
+            {'role': 'user', 'content': text},
+        ],
+        'max_tokens': 80,
+        'reasoning_effort': 'none',
+    }
+    req = urllib.request.Request(
+        DEEPSEEK_URL, data=json.dumps(payload).encode(),
+        headers={'Content-Type': 'application/json',
+                 'Authorization': f'Bearer {DEEPSEEK_KEY}'})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            d = json.loads(resp.read())
+        reply = d['choices'][0]['message'].get('content', '').strip()
+        return reply or '抱歉，我暂时没有想好怎么回答。'
+    except Exception as e:
+        return f'大脑连接异常：{e}'
+
+# 全局加载 whisper（只加载一次，之后秒回）
+from faster_whisper import WhisperModel
+print('加载 whisper 模型...', flush=True)
+_MODEL = WhisperModel('base', device='cpu', compute_type='int8', cpu_threads=4)
+print('whisper 就绪', flush=True)
+
+
+def transcribe(wav_path):
+    segments, info = _MODEL.transcribe(wav_path, language='zh', vad_filter=True)
+    return ''.join(s.text for s in segments)
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=DIST, **kwargs)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == '/tts':
+            qs = urllib.parse.parse_qs(parsed.query)
+            text = qs.get('text', ['你好'])[0].strip()
+            if not text:
+                self.send_error(400, 'empty text')
+                return
+            key = hashlib.md5(text.encode()).hexdigest()[:16]
+            out = os.path.join(TTS_CACHE, key + '.mp3')
+            if not os.path.exists(out):
+                try:
+                    subprocess.run(
+                        [EDGE_TTS, '--voice', VOICE, '--text', text,
+                         '--write-media', out],
+                        timeout=40, capture_output=True, check=True)
+                except Exception as e:
+                    self.send_error(500, f'tts failed: {e}')
+                    return
+            data = open(out, 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/mpeg')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'public, max-age=86400')
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        return super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == '/brain':
+            length = int(self.headers.get('Content-Length', 0))
+            try:
+                body = json.loads(self.rfile.read(length) or b'{}')
+                text = (body.get('text') or '').strip()
+            except Exception:
+                self.send_error(400, 'bad json')
+                return
+            if not text:
+                self.send_error(400, 'empty text')
+                return
+            # 直调 DeepSeek API（本地大脑，无需隧道）
+            reply = ask_brain(text)
+            res = json.dumps({'reply': reply}, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(res)))
+            self.end_headers()
+            self.wfile.write(res)
+            return
+        if parsed.path == '/stt':
+            length = int(self.headers.get('Content-Length', 0))
+            data = self.rfile.read(length)
+            if not data:
+                self.send_error(400, 'empty audio')
+                return
+            tmp_in = tempfile.NamedTemporaryFile(suffix='.webm', delete=False)
+            tmp_in.write(data)
+            tmp_in.close()
+            tmp_wav = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+            tmp_wav.close()
+            try:
+                subprocess.run(
+                    ['ffmpeg', '-y', '-loglevel', 'error', '-i', tmp_in.name,
+                     '-ac', '1', '-ar', '16000', tmp_wav.name],
+                    timeout=30, capture_output=True, check=True)
+                text = transcribe(tmp_wav.name)
+                res = json.dumps({'text': text}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(res)))
+                self.end_headers()
+                self.wfile.write(res)
+            except Exception as e:
+                self.send_error(500, f'stt failed: {e}')
+            finally:
+                os.unlink(tmp_in.name)
+                if os.path.exists(tmp_wav.name):
+                    os.unlink(tmp_wav.name)
+            return
+        self.send_error(404)
+
+    def log_message(self, fmt, *args):
+        sys.stdout.write('[vrm-demo] ' + fmt % args + '\n')
+        sys.stdout.flush()
+
+
+socketserver.TCPServer.allow_reuse_address = True
+with socketserver.ThreadingTCPServer(('127.0.0.1', PORT), Handler) as httpd:
+    print(f'VRM demo server: http://127.0.0.1:{PORT}')
+    httpd.serve_forever()

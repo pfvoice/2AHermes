@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hermes VRM 数字人 Demo</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0d1117; font-family: "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+  #app { width: 100%; height: 100%; position: relative; }
+  canvas { display: block; }
+  .hud { position: absolute; top: 24px; left: 50%; transform: translateX(-50%); color: #e6edf3; background: rgba(13,17,23,.7); padding: 8px 20px; border-radius: 20px; font-size: 14px; backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.12); }
+  .bar { position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; width: min(720px, 90vw); background: rgba(13,17,23,.85); padding: 12px; border-radius: 16px; border: 1px solid rgba(255,255,255,.15); backdrop-filter: blur(8px); }
+  input { flex: 1; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.2); color: #e6edf3; padding: 10px 14px; border-radius: 10px; font-size: 15px; outline: none; }
+  input:focus { border-color: #4f8cff; }
+  button { background: linear-gradient(135deg, #4f8cff, #6a5cff); color: #fff; border: none; padding: 10px 22px; border-radius: 10px; font-size: 15px; cursor: pointer; white-space: nowrap; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .status { position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%); color: #8b949e; font-size: 13px; }
+  .tip { position: absolute; bottom: 100px; left: 50%; transform: translateX(-50%); color: #8b949e; font-size: 13px; text-align: center; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="hud">🤖 Hermes VRM 数字人 <span id="fps"></span></div>
+  <div class="tip">拖拽旋转 · 滚轮缩放 · 输入文字让数字人说话</div>
+  <div class="bar">
+    <input id="text" placeholder="输入想说的话，比如：你好，我是你的数字人助手" value="你好，我是你的数字人助手，今天有什么可以帮你？" />
+    <button id="listen">🎤 听我说</button>
+    <button id="speak">🗣️ 说话</button>
+  </div>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
