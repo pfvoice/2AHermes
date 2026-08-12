@@ -102,6 +102,19 @@ static uint32_t lv_tick_get_cb(void)
     return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
+/* Talk button state */
+static lv_obj_t *g_lv_talk_btn = NULL;
+volatile int g_talk_requested = 0;
+
+static void talk_btn_event_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        g_talk_requested = 1;
+        fprintf(stderr, "TALK button pressed!\n");
+    }
+}
+
+extern void touch_input_init(void);
+
 void lvgl_ui_init(void) {
     fprintf(stderr, "LVGL init start\n");
     lv_init();
@@ -114,6 +127,24 @@ void lvgl_ui_init(void) {
     lv_display_set_buffers(disp, lv_buf1, lv_buf2, sizeof(lv_buf1), LV_DISPLAY_RENDER_MODE_DIRECT);
 
     lv_create_widgets();
+
+    /* TALK button */
+    {
+        lv_obj_t *scr = lv_scr_act();
+        g_lv_talk_btn = lv_button_create(scr);
+        lv_obj_t *btn_lbl = lv_label_create(g_lv_talk_btn);
+        lv_label_set_text(btn_lbl, "TALK");
+        lv_obj_center(btn_lbl);
+        lv_obj_set_style_bg_color(g_lv_talk_btn, lv_color_hex(0x238636), 0);
+        lv_obj_set_style_radius(g_lv_talk_btn, 20, 0);
+        lv_obj_set_size(g_lv_talk_btn, UI_BUF_W - 40, 60);
+        lv_obj_align(g_lv_talk_btn, LV_ALIGN_BOTTOM_MID, 0, -20);
+        lv_obj_add_event_cb(g_lv_talk_btn, talk_btn_event_cb, LV_EVENT_CLICKED, NULL);
+    }
+
+    /* Touch input */
+    touch_input_init();
+
     g_lv_dirty = 1;
 
     g_lv_prog = create_program(lv_vs, lv_fs);

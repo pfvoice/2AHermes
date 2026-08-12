@@ -24,7 +24,7 @@
 
 /* No display/input drivers — we're buffer-only */
 #define LV_USE_DISPLAY 1
-#define LV_USE_INDEV 0
+#define LV_USE_INDEV 1
 
 /* Widgets we need */
 #define LV_USE_LABEL 1

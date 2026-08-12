@@ -63,7 +63,7 @@ typedef struct {
 } SharedState;
 
 static SharedState g_state;
-static volatile int g_running = 1;
+volatile int g_running = 1;
 static int g_sw = 0, g_sh = 0;  /* set from DRM mode */
 static int g_rw = 0, g_rh = 0;  /* logical render resolution */
 
@@ -474,6 +474,23 @@ static void *http_thread(void *arg) {
         if (!body) { sleep(1); continue; }
         body += 4;
 
+        /* Talk button: trigger interactive session via HTTP */
+        if (g_talk_requested) {
+            g_talk_requested = 0;
+            int tsock = socket(AF_INET, SOCK_STREAM, 0);
+            if (tsock >= 0) {
+                struct sockaddr_in taddr;
+                memset(&taddr, 0, sizeof(taddr));
+                taddr.sin_family = AF_INET;
+                taddr.sin_port = htons(HTTP_PORT);
+                taddr.sin_addr.s_addr = inet_addr(HTTP_HOST);
+                if (connect(tsock, (struct sockaddr*)&taddr, sizeof(taddr)) >= 0) {
+                    const char *treq = "GET /interactive/start HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+                    send(tsock, treq, strlen(treq), 0);
+                }
+                close(tsock);
+            }
+        }
         pthread_mutex_lock(&g_state.lock);
         char *mpos = strstr(body, "\"morph\"");
         if (mpos) {
