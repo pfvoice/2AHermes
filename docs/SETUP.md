@@ -4,22 +4,45 @@
 
 ## 1. Home Assistant（同机运行）
 
-Docker 方式（推荐，aarch64 官方镜像）：
+Docker 方式（aarch64 官方镜像）。
+
+### 1.1 装 Docker + 厂商内核绕过
+
+RK3588S 厂商内核缺 nftables/bridge 模块，dockerd 默认起不来
+（`iptables: Failed to initialize nft: Protocol not supported`）。
+绕过：禁 iptables/bridge，容器一律 `--network=host`：
 
 ```bash
-# Docker（设备如未装）
-curl -fsSL https://get.docker.com | bash
-
-docker run -d --name homeassistant \
-  --privileged --restart=unless-stopped \
-  --network=host \
-  -v /opt/homeassistant:/config \
-  -e TZ=Asia/Shanghai \
-  ghcr.io/home-assistant/home-assistant:stable
+apt-get update && apt-get install -y docker.io
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "iptables": false, "bridge": "none",
+  "ip-forward": false, "ip-masq": false,
+  "registry-mirrors": ["https://docker.1ms.run", "https://docker.nju.edu.cn"]
+}
+EOF
+systemctl restart docker
 ```
 
-> 中国网络拉不动 ghcr 时：配 Docker 镜像加速器（如 `https://docker.1ms.run` 写入
-> `/etc/docker/daemon.json` 的 `registry-mirrors`）。
+### 1.2 大文件存储放 /userdata（根分区只有 14G）
+
+```bash
+mv /var/lib/docker /userdata/docker && ln -s /userdata/docker /var/lib/docker
+systemctl restart docker
+```
+
+### 1.3 拉镜像并运行
+
+```bash
+docker pull docker.1ms.run/homeassistant/home-assistant:stable
+docker run -d --name homeassistant --restart=unless-stopped \
+  --network=host \
+  -v /userdata/homeassistant:/config \
+  -e TZ=Asia/Shanghai \
+  docker.1ms.run/homeassistant/home-assistant:stable
+```
+
+> 镜像加速器备选：南大 `docker.nju.edu.cn`；ghcr 直连走 `ghcr.nju.edu.cn`（层易损坏，优先 docker hub 源）。
 
 初始化：浏览器开 `http://<设备IP>:8123` → 建管理员账号。
 
@@ -50,10 +73,14 @@ cd 2amate
 apt-get install -y libdrm-dev libgbm-dev libegl1-mesa-dev libgles-dev
 make
 
-# 大脑环境
+# 大脑环境（venv 放 /userdata，根分区 14G 装不下 torch）
 apt-get install -y python3-venv ffmpeg alsa-utils
-python3 -m venv venv
-venv/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r brain/requirements.txt
+mkdir -p /userdata/2amate/{venv,models,tts_cache,whisper-cache}
+python3 -m venv /userdata/2amate/venv
+ln -s /userdata/2amate/venv venv
+ln -s /userdata/2amate/models models
+venv/bin/pip install -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  --timeout 120 --retries 5 --resume-retries 100 -r brain/requirements.txt
 
 # piper TTS（aarch64 二进制 + huayan 模型，沿用 2AHermes 部署包）
 # 放置到 /opt/2amate/piper/{piper, huayan-x_low.onnx, espeak-ng-data/}
