@@ -12,7 +12,7 @@ stt:
 
 tts:
   piper_bin: /opt/2amate/piper/piper
-  model: /opt/2amate/piper/huayan-x_low.onnx
+  model: /opt/2amate/piper/zh_CN-huayan-x_low.onnx
   espeak_data: /opt/2amate/piper/espeak-ng-data
   aplay_device: "plughw:2,0"       # FS210X 扬声器（仅 2ch）
 
