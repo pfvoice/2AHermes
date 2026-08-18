@@ -48,6 +48,24 @@
 #define CAMERA_PORT      8091
 #define CAMERA_HOST      "127.0.0.1"
 
+/* 2AMate: 智能家居设备状态（由 /state 的 home 区块填充） */
+#define UI_MAX_LIGHTS   3
+#define UI_MAX_CLIMATES 2
+typedef struct {
+    char name[48];      /* UTF-8 中文名 */
+    char entity[64];
+    int on;
+    int brightness;     /* 0-100, -1 未知 */
+} ui_light_t;
+typedef struct {
+    char name[48];
+    char entity[64];
+    int on;
+    char mode[16];      /* cool/heat/auto/fan_only/dry/off */
+    float temp;         /* 目标温度 */
+    float current;      /* 当前温度 */
+} ui_climate_t;
+
 /* Shared state between HTTP thread and render thread */
 typedef struct {
     float morph_weights[MAX_MORPH_GROUPS];
@@ -59,6 +77,12 @@ typedef struct {
     int thinking;
     char reply_text[512];
     float eye_blink;
+    /* 2AMate home devices */
+    ui_light_t lights[UI_MAX_LIGHTS];
+    int light_count;
+    ui_climate_t climates[UI_MAX_CLIMATES];
+    int climate_count;
+    int home_valid;     /* 收到过至少一次 home 区块 */
     pthread_mutex_t lock;
 } SharedState;
 
@@ -438,6 +462,47 @@ static void *camera_thread(void *arg) {
 /* ================================================================
  * HTTP state update thread
  * ================================================================ */
+/* ---- 2AMate: 轻量 JSON 字段提取（仅在 [beg,end) 范围内找 key） ---- */
+static char *json_find_key(char *beg, char *end, const char *key) {
+    char pat[80];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    char *p = beg;
+    while ((p = strstr(p, pat)) && p < end) {
+        char *c = p + strlen(pat);
+        while (*c == ' ' || *c == '\t') c++;
+        if (*c == ':') return c + 1;
+        p++;
+    }
+    return NULL;
+}
+static int json_get_str(char *beg, char *end, const char *key, char *out, int maxlen) {
+    char *v = json_find_key(beg, end, key);
+    if (!v) return 0;
+    while (*v == ' ') v++;
+    if (*v != '"') return 0;
+    char *q = strchr(v + 1, '"');
+    if (!q || q > end) return 0;
+    int len = q - v - 1;
+    if (len >= maxlen) len = maxlen - 1;
+    memcpy(out, v + 1, len);
+    out[len] = 0;
+    return 1;
+}
+static int json_get_bool(char *beg, char *end, const char *key, int dflt) {
+    char *v = json_find_key(beg, end, key);
+    if (!v) return dflt;
+    while (*v == ' ') v++;
+    if (!strncmp(v, "true", 4)) return 1;
+    if (!strncmp(v, "false", 5)) return 0;
+    return dflt;
+}
+static float json_get_num(char *beg, char *end, const char *key, float dflt) {
+    char *v = json_find_key(beg, end, key);
+    if (!v) return dflt;
+    while (*v == ' ') v++;
+    return strtof(v, NULL);
+}
+
 static void *http_thread(void *arg) {
     (void)arg;
     char host[64]; int port = HTTP_PORT;
@@ -491,6 +556,40 @@ static void *http_thread(void *arg) {
                 close(tsock);
             }
         }
+
+        /* 2AMate: 发送 pending UI action → POST /ui/action */
+        {
+            char act[256] = {0};
+            pthread_mutex_lock(&g_ui_action_lock);
+            if (g_ui_action[0]) {
+                strncpy(act, g_ui_action, sizeof(act) - 1);
+                g_ui_action[0] = 0;
+            }
+            pthread_mutex_unlock(&g_ui_action_lock);
+            if (act[0]) {
+                int as = socket(AF_INET, SOCK_STREAM, 0);
+                if (as >= 0) {
+                    struct sockaddr_in aaddr;
+                    memset(&aaddr, 0, sizeof(aaddr));
+                    aaddr.sin_family = AF_INET;
+                    aaddr.sin_port = htons(HTTP_PORT);
+                    aaddr.sin_addr.s_addr = inet_addr(HTTP_HOST);
+                    if (connect(as, (struct sockaddr*)&aaddr, sizeof(aaddr)) >= 0) {
+                        char hdr[512];
+                        int bl = (int)strlen(act);
+                        int hl = snprintf(hdr, sizeof(hdr),
+                            "POST /ui/action HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+                            "Content-Type: application/json\r\n"
+                            "Content-Length: %d\r\nConnection: close\r\n\r\n", bl);
+                        send(as, hdr, hl, 0);
+                        send(as, act, bl, 0);
+                        char rbuf[512];
+                        recv(as, rbuf, sizeof(rbuf), 0); /* 等响应但不用 */
+                    }
+                    close(as);
+                }
+            }
+        }
         pthread_mutex_lock(&g_state.lock);
         char *mpos = strstr(body, "\"morph\"");
         if (mpos) {
@@ -535,6 +634,62 @@ static void *http_thread(void *arg) {
         { char *tp = strstr(body, "\"thinking\""); if (tp) { char *c = strchr(tp, ':'); if (c) g_state.thinking = (strstr(c, "true") != NULL); } }
         /* Parse reply_text */
         { char *rp = strstr(body, "\"reply_text\""); if (rp) { char *q1 = strchr(rp, '"'); if (q1) { char *q2 = strchr(q1+1, '"'); if (q2) { char *q3 = strchr(q2+1, '"'); if (q3) { char *q4 = strchr(q3+1, '"'); if (q4 && q4 > q3) { int len = q4-q3-1; if(len>511)len=511; memcpy(g_state.reply_text, q3+1, len); g_state.reply_text[len]=0; }}}}}}
+
+        /* 2AMate: Parse home 区块 {"lights":[...],"climates":[...]} */
+        { char *hp = strstr(body, "\"home\"");
+          if (hp) {
+            /* lights 数组 */
+            char *la = strstr(hp, "\"lights\"");
+            int n = 0;
+            if (la) {
+                char *p = strchr(la, '[');
+                while (p && n < UI_MAX_LIGHTS) {
+                    char *ob = strchr(p, '{');
+                    if (!ob) break;
+                    char *oe = strchr(ob, '}');
+                    if (!oe) break;
+                    char *next = strchr(oe, '{');
+                    char *arr_end = strchr(oe, ']');
+                    if (arr_end && (!next || arr_end < next)) { /* 本对象有效 */ }
+                    ui_light_t *L = &g_state.lights[n];
+                    L->on = json_get_bool(ob, oe, "on", 0);
+                    L->brightness = (int)json_get_num(ob, oe, "brightness", -1);
+                    if (!json_get_str(ob, oe, "entity", L->entity, sizeof(L->entity))) break;
+                    json_get_str(ob, oe, "name", L->name, sizeof(L->name));
+                    n++;
+                    if (arr_end && (!next || arr_end < next)) break;
+                    p = oe;
+                }
+            }
+            g_state.light_count = n;
+            /* climates 数组 */
+            char *ca = strstr(hp, "\"climates\"");
+            n = 0;
+            if (ca) {
+                char *p = strchr(ca, '[');
+                while (p && n < UI_MAX_CLIMATES) {
+                    char *ob = strchr(p, '{');
+                    if (!ob) break;
+                    char *oe = strchr(ob, '}');
+                    if (!oe) break;
+                    char *next = strchr(oe, '{');
+                    char *arr_end = strchr(oe, ']');
+                    ui_climate_t *C = &g_state.climates[n];
+                    C->on = json_get_bool(ob, oe, "on", 0);
+                    C->temp = json_get_num(ob, oe, "temp", 26.0f);
+                    C->current = json_get_num(ob, oe, "current", 0.0f);
+                    if (!json_get_str(ob, oe, "entity", C->entity, sizeof(C->entity))) break;
+                    json_get_str(ob, oe, "name", C->name, sizeof(C->name));
+                    json_get_str(ob, oe, "mode", C->mode, sizeof(C->mode));
+                    n++;
+                    if (arr_end && (!next || arr_end < next)) break;
+                    p = oe;
+                }
+            }
+            g_state.climate_count = n;
+            g_state.home_valid = 1;
+          }
+        }
         pthread_mutex_unlock(&g_state.lock);
 
         sleep(1);

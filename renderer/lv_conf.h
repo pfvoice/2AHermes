@@ -17,6 +17,9 @@
 #define LV_FONT_MONTSERRAT_24 1
 #define LV_FONT_MONTSERRAT_28 1
 
+/* FreeType — 运行时加载中文字体 (2AMate) */
+#define LV_USE_FREETYPE 1
+
 /* Disable unused features to save space */
 #define LV_USE_DRAW_SW 1
 #define LV_DRAW_SW_SUPPORT_RGB565 0

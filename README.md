@@ -17,7 +17,9 @@
  LVGL UI/口型表情 ← /state 轮询 ← brain server (8090)
 ```
 
-- **renderer/**：原生 DRM 渲染器（沿用 2AHermes v0.34：VRM 加载、FBO 90°旋转、LVGL UI、触摸）
+- **renderer/**：原生 DRM 渲染器（沿用 2AHermes v0.34：VRM 加载、FBO 90°旋转、触摸）
+  - **UI 已重写为中文智能家居面板**：FreeType 加载 NotoSansSC，灯开关卡片、
+    空调控制卡片（电源/温度±）、状态点（待机/聆听/思考/说话）、回复框、TALK 按钮
 - **brain/**：大脑服务（whisper STT + DeepSeek function calling + piper TTS + HA 对接）
 - 两者通过 `127.0.0.1:8090/state` 解耦，协议与 2AHermes 兼容
 

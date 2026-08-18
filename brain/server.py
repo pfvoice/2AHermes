@@ -35,9 +35,14 @@ def load_config():
         'stt': {'model': 'base'},
         'tts': {
             'piper_bin': '/opt/2amate/piper/piper',
-            'model': '/opt/2amate/piper/huayan-x_low.onnx',
+            'model': '/opt/2amate/piper/zh_CN-huayan-x_low.onnx',
             'espeak_data': '/opt/2amate/piper/espeak-ng-data',
             'aplay_device': 'plughw:2,0',
+        },
+        'audio': {
+            'capture_device': 'hw:1,0',   # es7210 8ch 阵列
+            'vad_threshold': 500,         # RMS 阈值（实测校准）
+            'max_record_s': 12,
         },
         'port': 8090,
     }
@@ -96,6 +101,37 @@ EMOTION_KEYWORDS = {
 def set_state(**kw):
     with _state_lock:
         _state.update(kw)
+
+# ---------------- home devices (UI 面板数据) ----------------
+def home_block():
+    """组装 /state 的 home 区块：灯+空调摘要。HA 未配置时返回空。"""
+    block = {'lights': [], 'climates': []}
+    if not HA:
+        return block
+    try:
+        for st in HA.get_states(max_age=10.0):
+            eid = st.get('entity_id', '')
+            attrs = st.get('attributes', {})
+            name = attrs.get('friendly_name', eid)
+            if eid.startswith('light.') and len(block['lights']) < 3:
+                bri = attrs.get('brightness')
+                block['lights'].append({
+                    'entity': eid, 'name': name,
+                    'on': st.get('state') == 'on',
+                    'brightness': round(bri / 255 * 100) if bri is not None else -1,
+                })
+            elif eid.startswith('climate.') and len(block['climates']) < 2:
+                block['climates'].append({
+                    'entity': eid, 'name': name,
+                    'on': st.get('state') not in ('off', 'unavailable', 'unknown'),
+                    'mode': st.get('state', 'off'),
+                    'temp': attrs.get('temperature') or 26,
+                    'current': attrs.get('current_temperature') or 0,
+                })
+    except Exception as e:
+        print(f'[2amate] home_block error: {e}')
+    return block
+
 
 def detect_emotion(text):
     for kw, em in EMOTION_KEYWORDS.items():
@@ -215,6 +251,80 @@ def speak(text):
             set_state(talking=False)
     threading.Thread(target=_run, daemon=True).start()
 
+# ---------------- 语音闭环（TALK 按钮触发） ----------------
+import math
+import struct
+import wave
+
+_session_lock = threading.Lock()
+
+def record_until_silence():
+    """ffmpeg 抓 ALSA → mono 16k raw；RMS VAD：有声开始，静音 ~1.25s 收尾。"""
+    cmd = ['ffmpeg', '-loglevel', 'error', '-f', 'alsa',
+           '-channels', '8', '-i', CFG['audio']['capture_device'],
+           '-ac', '1', '-ar', '16000', '-f', 's16le', '-']
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    CHUNK = 16000 * 2 // 4          # 0.25s s16le mono
+    threshold = int(CFG['audio'].get('vad_threshold', 500))
+    max_chunks = int(CFG['audio'].get('max_record_s', 12)) * 4
+    frames, started, silence = [], False, 0
+    try:
+        for _ in range(max_chunks):
+            data = proc.stdout.read(CHUNK)
+            if not data:
+                break
+            n = len(data) // 2
+            samples = struct.unpack(f'{n}h', data[:n * 2])
+            rms = math.sqrt(sum(s * s for s in samples) / n) if n else 0
+            if rms > threshold:
+                started = True
+                silence = 0
+                frames.append(data)
+            elif started:
+                silence += 1
+                frames.append(data)
+                if silence >= 5:
+                    break
+    finally:
+        proc.kill()
+    if not started:
+        return None
+    tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+    tmp.close()
+    with wave.open(tmp.name, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b''.join(frames))
+    return tmp.name
+
+def interactive_session():
+    """录音→STT→brain→TTS 全链路（防重入）。"""
+    if not _session_lock.acquire(blocking=False):
+        print('[2amate] interactive already running')
+        return
+    try:
+        set_state(listening=True)
+        wav = record_until_silence()
+        set_state(listening=False)
+        if not wav:
+            speak('没听到声音，再试一次')
+            return
+        set_state(thinking=True)
+        text = transcribe(wav)
+        os.unlink(wav)
+        print(f'[2amate] STT: {text}')
+        if not text or text.startswith('[STT error'):
+            set_state(thinking=False)
+            speak('没听清，再说一次')
+            return
+        reply = ask_brain(text)
+        set_state(thinking=False, emotion=detect_emotion(reply))
+        speak(reply)
+    finally:
+        _session_lock.release()
+
 # ---------------- HTTP ----------------
 class Handler(http.server.BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
@@ -232,7 +342,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 st = dict(_state)
             st['blink'] = 1.0 if abs(time.time() % 6.0 - 3.0) < 0.15 else 0.0
             st['morph'] = dict(_morph_state)
+            st['home'] = home_block()
             return self._json(st)
+        if p.path == '/interactive/start':
+            threading.Thread(target=interactive_session, daemon=True).start()
+            return self._json({'ok': True})
         if p.path == '/devices':
             if not HA:
                 return self._json({'error': 'HA not configured'}, 503)
@@ -280,6 +394,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json({'error': 'empty text'}, 400)
             speak(text)
             return self._json({'ok': True})
+
+        if p.path == '/ui/action':
+            """渲染器 UI 卡片按钮: {action: light_toggle|ac_toggle|ac_temp, entity, delta?}"""
+            if not HA:
+                return self._json({'error': 'HA not configured'}, 503)
+            try:
+                req = json.loads(body or b'{}')
+                action = req.get('action', '')
+                entity = req.get('entity', '')
+            except Exception:
+                return self._json({'error': 'bad json'}, 400)
+            if not action or not entity:
+                return self._json({'error': 'missing action/entity'}, 400)
+            try:
+                if action == 'light_toggle':
+                    HA.call_service('light', 'toggle', entity)
+                    feedback = None  # 开关灯不播报，界面反馈足够
+                elif action == 'ac_toggle':
+                    cur = HA.get_state(entity).get('state')
+                    svc = 'turn_off' if cur not in ('off', 'unavailable') else 'turn_on'
+                    HA.call_service('climate', svc, entity)
+                    feedback = None
+                elif action == 'ac_temp':
+                    delta = float(req.get('delta', 0))
+                    cur = HA.get_state(entity)
+                    tgt = (cur.get('attributes', {}).get('temperature') or 26) + delta
+                    tgt = max(16.0, min(30.0, tgt))
+                    HA.call_service('climate', 'set_temperature', entity, temperature=tgt)
+                    feedback = None
+                else:
+                    return self._json({'error': f'unknown action: {action}'}, 400)
+                HA._states_ts = 0  # 强制下次 /state 刷新
+                if feedback:
+                    speak(feedback)
+                return self._json({'ok': True})
+            except HAError as e:
+                return self._json({'error': str(e)}, 502)
 
         if p.path == '/stt':
             if not body:
