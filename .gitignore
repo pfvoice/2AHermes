@@ -1,0 +1,16 @@
+# secrets / local config
+brain/config.yaml
+*.token
+
+# runtime
+tts_cache/
+models/
+venv/
+__pycache__/
+*.pyc
+*.wav
+*.mp3
+
+# build
+native_renderer_drm
+*.o

@@ -1,0 +1,14 @@
+[Unit]
+Description=2AMate native DRM renderer
+After=2amate-brain.service
+Wants=2amate-brain.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/2amate
+ExecStart=/opt/2amate/native_renderer_drm /opt/2amate/models/default.vrm
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

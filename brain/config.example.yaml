@@ -1,0 +1,19 @@
+# 2AMate 配置 — 复制为 brain/config.yaml 并填写
+ha:
+  url: http://127.0.0.1:8123      # Home Assistant 地址（HA 与 2AMate 同机时保持默认）
+  token: ""                        # HA → 个人资料 → 长期访问令牌
+
+deepseek:
+  model: deepseek-v4-flash
+  max_tokens: 120
+
+stt:
+  model: base                      # openai-whisper 模型（base 本地跑 RK3588S 够用）
+
+tts:
+  piper_bin: /opt/2amate/piper/piper
+  model: /opt/2amate/piper/huayan-x_low.onnx
+  espeak_data: /opt/2amate/piper/espeak-ng-data
+  aplay_device: "plughw:2,0"       # FS210X 扬声器（仅 2ch）
+
+port: 8090
